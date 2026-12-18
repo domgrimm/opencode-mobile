@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-MARKDOWN_JS = ROOT / "antigravity-mobile" / "app" / "static" / "js" / "markdown.js"
+MARKDOWN_JS = ROOT / "opencode-mobile" / "app" / "static" / "js" / "markdown.js"
 
 NODE_SCRIPT = r"""
 const fs = require('fs');

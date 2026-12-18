@@ -1,4 +1,4 @@
-/* Side Question (/btw) floating card controller for Antigravity Mobile */
+/* Side Question (/btw) floating card controller for OpenCode Mobile */
 (function () {
   "use strict";
 

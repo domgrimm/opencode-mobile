@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SETTINGS_JS = ROOT / "antigravity-mobile" / "app" / "static" / "js" / "settings.js"
+SETTINGS_JS = ROOT / "opencode-mobile" / "app" / "static" / "js" / "settings.js"
 
 NODE_SCRIPT = r"""
 const fs = require('fs');

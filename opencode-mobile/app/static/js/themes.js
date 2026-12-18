@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Antigravity Mobile — Theme Registry, Light/Dark Sync & HA Ingress Safe-Area
+   OpenCode Mobile — Theme Registry, Light/Dark Sync & HA Ingress Safe-Area
    ========================================================================== */
 
 (() => {
@@ -28,6 +28,8 @@
     timer: { emoji: "⏱️", text: "timer" },
     subagent: { emoji: "🤖", text: "agent" },
     task: { emoji: "⚙️", text: "task" },
+    compaction: { emoji: "🗜️", text: "compact" },
+    retry: { emoji: "🔁", text: "retry" },
   };
 
   // ------------------------------------------------------------------------

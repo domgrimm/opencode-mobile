@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Antigravity Mobile — Lightweight, XSS-Safe Markdown Renderer (Zero Deps)
+   OpenCode Mobile — Lightweight, XSS-Safe Markdown Renderer (Zero Deps)
    ========================================================================== */
 
 (() => {

@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Antigravity Mobile — Opt-In Browser Voice Dictation (Never Auto-Sends)
+   OpenCode Mobile — Opt-In Browser Voice Dictation (Never Auto-Sends)
    ========================================================================== */
 
 (() => {

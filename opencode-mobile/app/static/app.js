@@ -1,6 +1,6 @@
 /* ==========================================================================
-   Antigravity Mobile for Home Assistant — WebSocket ACP Client & UI
-   Ingress-safe relative paths (./ws, ./terminal/)
+   OpenCode Mobile for Home Assistant — WebSocket Client & UI
+   Ingress-safe relative paths (./ws, ./terminal/, ./desktop/)
    ========================================================================== */
 
 (() => {
@@ -20,6 +20,8 @@
     sessionSearch: $("session-search"),
     sessionsList: $("sessions-list"),
     agentVersion: $("agent-version"),
+    btnOpenProviders: $("btn-open-providers"),
+    btnOpenDesktop: $("btn-open-desktop"),
     btnOpenTerminal: $("btn-open-terminal"),
     btnOpenSettings: $("btn-open-settings"),
     settingsRowMeta: $("settings-row-meta"),
@@ -32,8 +34,17 @@
     btnSettingsDone: $("btn-settings-done"),
     loginModal: $("login-modal"),
     btnCloseLogin: $("btn-close-login"),
+    loginProviders: $("login-providers"),
+    loginProviderSearch: $("login-provider-search"),
+    loginProviderList: $("login-provider-list"),
     loginLoading: $("login-loading"),
     loginBody: $("login-body"),
+    loginStepOpen: $("login-step-open"),
+    loginStepOpenLabel: $("login-step-open-label"),
+    loginStepPaste: $("login-step-paste"),
+    loginStepPasteLabel: $("login-step-paste-label"),
+    loginStepPasteDesc: $("login-step-paste-desc"),
+    loginMessage: $("login-message"),
     loginOpenLink: $("login-open-link"),
     btnCopyLoginUrl: $("btn-copy-login-url"),
     btnNewLoginUrl: $("btn-new-login-url"),
@@ -97,7 +108,10 @@
     sessionId: null,
     title: "New Chat",
     isRunning: false,
-    modes: {},
+    modes: [],
+    currentModeId: "default",
+    models: [],
+    allowedModels: null,
     isAdmin: true,
     allowTurbo: false,
     turboMode: false,
@@ -130,9 +144,27 @@
     attachments: [],
     autoScroll: true,
     terminalLoaded: false,
-    login: { active: false, status: "idle", url: "", error: "" },
+    login: {
+      active: false,
+      status: "idle",
+      url: "",
+      error: "",
+      attemptId: null,
+      providerId: null,
+      methodId: null,
+      methodType: "oauth",
+      providers: [],
+      providersLoading: false,
+      providersError: "",
+      providerQuery: "",
+    },
     authRequired: false,
     agentVersion: "",
+    turnDiffs: {},
+    diffLoading: {},
+    openTurnFiles: new Set(),
+    confirmUndoMessageId: null,
+    confirmUndoTimer: null,
     settings: {
       page: null,
       data: null,
@@ -311,7 +343,7 @@
   els.btnOpenDrawer.addEventListener("click", toggleDrawer);
   els.btnCloseDrawer.addEventListener("click", closeDrawer);
   els.drawerBackdrop.addEventListener("click", closeDrawer);
-  els.pillModel.addEventListener("click", () => openSettings("session"));
+  els.pillModel.addEventListener("click", () => openModelPicker());
   els.pillMode.addEventListener("click", () => openSettings("session"));
   if (els.pillContext) {
     els.pillContext.addEventListener("click", () => runLocalSlashCommand("usage"));
@@ -347,90 +379,313 @@
   });
 
   // ========================================================================
-  // Native Google OAuth Sign-In Modal
+  // Connect Provider Modal (providers_list / start_login / login_update)
   // ========================================================================
 
-  function startGoogleLogin() {
-    closeDrawer();
-    els.loginModal.classList.remove("hidden");
-    els.loginLoading.classList.remove("hidden");
+  function resetProviderFlow(extra = {}) {
+    Object.assign(
+      state.login,
+      {
+        active: false,
+        status: "idle",
+        url: "",
+        error: "",
+        attemptId: null,
+        providerId: null,
+        methodId: null,
+        methodType: "oauth",
+        providers: [],
+        providersLoading: false,
+        providersError: "",
+        providerQuery: "",
+      },
+      extra
+    );
+  }
+
+  function showProviderStep() {
+    els.loginProviders.classList.remove("hidden");
     els.loginBody.classList.add("hidden");
+    els.loginLoading.classList.add("hidden");
     els.loginError.classList.add("hidden");
-    els.loginCodeInput.value = "";
-    sendWS({ type: "start_login" });
+  }
+
+  function openProvidersModal() {
+    closeDrawer();
+    resetProviderFlow({ providersLoading: true });
+    els.loginModal.classList.remove("hidden");
+    els.loginProviderSearch.value = "";
+    els.loginProviderList.innerHTML = '<p class="modal-muted">Loading providers…</p>';
+    els.loginError.classList.add("hidden");
+    showProviderStep();
+    sendWS({ type: "providers_list" });
+  }
+
+  function methodLabel(method) {
+    if (!method) return "Connect";
+    if (method.label) return method.label;
+    if (method.type === "key") return "API key";
+    if (method.type === "oauth") return "Sign in";
+    return "Run command";
+  }
+
+  function providerMethodId(method) {
+    return method.id || method.type || "";
+  }
+
+  function renderProvidersList() {
+    if (!els.loginProviders || els.loginProviders.classList.contains("hidden")) return;
+    const q = (state.login.providerQuery || "").trim().toLowerCase();
+    const providers = (state.login.providers || []).filter((p) => {
+      if (!q) return true;
+      const methods = (p.methods || []).map((m) => methodLabel(m)).join(" ");
+      return `${p.name || ""} ${p.id || ""} ${methods}`.toLowerCase().includes(q);
+    });
+    els.loginProviderList.innerHTML = "";
+
+    if (state.login.providersLoading) {
+      els.loginProviderList.innerHTML = '<p class="modal-muted">Loading providers…</p>';
+      return;
+    }
+    if (state.login.providersError) {
+      els.loginProviderList.innerHTML = `<p class="modal-muted">${escapeHtml(state.login.providersError)}</p>`;
+    }
+    if (!providers.length) {
+      const empty = document.createElement("div");
+      empty.className = "login-step";
+      const hint = document.createElement("p");
+      hint.className = "modal-muted";
+      if ((state.login.providers || []).length) {
+        hint.textContent = "No matching providers.";
+        empty.appendChild(hint);
+        els.loginProviderList.appendChild(empty);
+        return;
+      }
+      hint.textContent = "No providers available. Open the Terminal tab and run opencode auth login.";
+      empty.appendChild(hint);
+      if (state.isAdmin !== false) {
+        const term = document.createElement("button");
+        term.type = "button";
+        term.className = "secondary-btn compact";
+        term.textContent = "Open Terminal";
+        term.addEventListener("click", () => {
+          closeLoginModal();
+          openTerminalView();
+        });
+        empty.appendChild(term);
+      }
+      els.loginProviderList.appendChild(empty);
+      return;
+    }
+
+    providers.forEach((provider) => {
+      const row = document.createElement("div");
+      row.className = "provider-row";
+      const top = document.createElement("div");
+      top.className = "provider-row-top";
+      const name = document.createElement("span");
+      name.className = "provider-name";
+      name.textContent = provider.name || provider.id || "Provider";
+      top.appendChild(name);
+      if (provider.connected) {
+        const badge = document.createElement("span");
+        badge.className = "provider-badge";
+        badge.textContent = "Connected";
+        top.appendChild(badge);
+      }
+      row.appendChild(top);
+
+      const methods = document.createElement("div");
+      methods.className = "provider-methods";
+      const list = Array.isArray(provider.methods) ? provider.methods : [];
+      list.forEach((method) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "secondary-btn compact";
+        btn.textContent = methodLabel(method);
+        btn.addEventListener("click", () => beginProviderLogin(provider, method));
+        methods.appendChild(btn);
+      });
+      if (!list.length) {
+        const none = document.createElement("span");
+        none.className = "modal-muted";
+        none.textContent = "No sign-in methods";
+        methods.appendChild(none);
+      }
+      row.appendChild(methods);
+      els.loginProviderList.appendChild(row);
+    });
+  }
+
+  function beginProviderLogin(provider, method) {
+    state.login.providerId = provider.id || "";
+    state.login.methodId = providerMethodId(method);
+    state.login.methodType = method.type || "oauth";
+    state.login.status = "starting";
+    state.login.active = false;
+    state.login.attemptId = null;
+    state.login.url = "";
+    state.login.error = "";
+    els.loginError.classList.add("hidden");
+    els.loginProviders.classList.add("hidden");
+    els.loginBody.classList.add("hidden");
+    els.loginLoading.classList.remove("hidden");
+    sendWS({ type: "start_login", providerId: provider.id || "", methodId: providerMethodId(method) });
   }
 
   function closeLoginModal() {
     els.loginModal.classList.add("hidden");
-    if (state.login && state.login.active) {
-      sendWS({ type: "cancel_login" });
+    if (state.login && state.login.active && state.login.attemptId) {
+      sendWS({ type: "cancel_login", attemptId: state.login.attemptId });
     }
+    state.login.active = false;
+    state.login.attemptId = null;
   }
 
-  function applyLoginState(login) {
-    if (!login) return;
-    const prevStatus = state.login?.status;
-    state.login = login;
+  function applyLoginUpdate(upd) {
+    if (!upd || typeof upd !== "object") return;
+    const st = String(upd.state || upd.status || "");
+    if (upd.providerId) state.login.providerId = upd.providerId;
+    if (upd.methodId) state.login.methodId = upd.methodId;
+    if (upd.attemptId) state.login.attemptId = upd.attemptId;
 
-    if (login.status === "success") {
+    if (st === "success") {
+      state.login.active = false;
+      state.login.status = "success";
+      state.login.attemptId = null;
+      state.login.url = "";
       els.loginModal.classList.add("hidden");
       hideBanner();
-      if (prevStatus !== "success") {
-        showToast("Signed in to Google Antigravity!");
-      }
+      showToast("Connected");
+      sendWS({ type: "sync" });
       return;
     }
 
-    if (login.active || login.status === "error") {
-      els.loginModal.classList.remove("hidden");
-    }
+    els.loginModal.classList.remove("hidden");
+    els.loginProviders.classList.add("hidden");
+    els.loginLoading.classList.add("hidden");
+    els.loginBody.classList.remove("hidden");
+    const message = upd.message ? String(upd.message) : "";
 
-    const hasUrl = Boolean(login.url);
-    els.loginLoading.classList.toggle("hidden", hasUrl || login.status === "error");
-    els.loginBody.classList.toggle("hidden", !hasUrl);
-
-    if (hasUrl) {
-      els.loginOpenLink.href = login.url;
-      els.loginUrlRaw.value = login.url;
-    }
-
-    const verifying = login.status === "verifying";
-    els.btnSubmitLoginCode.disabled = verifying;
-    els.btnSubmitLoginCode.textContent = verifying ? "Verifying…" : "Complete Sign-In";
-
-    if (login.error) {
-      els.loginError.textContent = login.error;
+    if (st === "error") {
+      state.login.active = false;
+      state.login.status = "error";
+      state.login.error = message || "Connection failed";
+      els.loginError.textContent = state.login.error;
       els.loginError.classList.remove("hidden");
-    } else {
-      els.loginError.classList.add("hidden");
+      els.loginMessage.classList.add("hidden");
+      return;
     }
+
+    state.login.active = st === "link" || st === "wait_code" || st === "submitting";
+    state.login.status = st;
+    state.login.error = "";
+    els.loginError.classList.add("hidden");
+
+    if (upd.url) {
+      state.login.url = String(upd.url);
+      els.loginOpenLink.href = state.login.url;
+      els.loginUrlRaw.value = state.login.url;
+    }
+
+    const isKey = state.login.methodType === "key";
+    if (isKey) {
+      els.loginStepOpen.classList.add("hidden");
+      els.loginStepOpenLabel.classList.add("hidden");
+      els.loginStepPasteLabel.textContent = "Enter API key";
+      els.loginStepPasteDesc.textContent = "Paste the API key for this provider:";
+      els.loginCodeInput.type = "password";
+      els.loginCodeInput.placeholder = "Paste API key";
+      els.btnSubmitLoginCode.textContent = "Connect";
+    } else {
+      els.loginStepOpen.classList.remove("hidden");
+      els.loginStepOpenLabel.classList.remove("hidden");
+      els.loginStepPasteLabel.textContent = "2. Paste redirect URL or code";
+      els.loginStepPasteDesc.textContent =
+        "After signing in, copy the code (or full URL of the page you land on) and paste it here:";
+      els.loginCodeInput.type = "text";
+      els.loginCodeInput.placeholder = "Paste redirect URL or code";
+      els.btnSubmitLoginCode.textContent = "Complete sign-in";
+    }
+    els.loginStepPaste.classList.remove("hidden");
+    els.btnSubmitLoginCode.disabled = false;
+    if (message) {
+      els.loginMessage.textContent = message;
+      els.loginMessage.classList.remove("hidden");
+    } else {
+      els.loginMessage.classList.add("hidden");
+    }
+  }
+
+  function submitLoginCode() {
+    const code = els.loginCodeInput.value.trim();
+    if (!code) {
+      showToast(
+        state.login.methodType === "key"
+          ? "Paste the API key first"
+          : "Paste the redirect URL or code first"
+      );
+      return;
+    }
+    if (!state.login.attemptId) {
+      showToast("Start a provider sign-in first");
+      return;
+    }
+    sendWS({ type: "submit_login_code", attemptId: state.login.attemptId, code });
   }
 
   async function copyTextFallback(text) {
     return markdown.copyText(text);
   }
 
+  function openDesktopUI() {
+    closeDrawer();
+    const win = window.open(new URL("./desktop/", location.href).href, "_blank", "noopener");
+    if (win) return;
+    showToast("Pop-ups are blocked");
+    showBanner("Pop-ups are blocked.", {
+      isError: true,
+      actions: [
+        {
+          label: "Copy link",
+          onClick: async () => {
+            const ok = await copyTextFallback(new URL("./desktop/", location.href).href);
+            showToast(ok ? "Link copied" : "Copy unavailable");
+          },
+        },
+      ],
+    });
+  }
+
   els.btnCloseLogin.addEventListener("click", closeLoginModal);
-  els.btnNewLoginUrl.addEventListener("click", startGoogleLogin);
+  els.btnNewLoginUrl.addEventListener("click", () => {
+    if (state.login.active && state.login.attemptId) {
+      sendWS({ type: "cancel_login", attemptId: state.login.attemptId });
+    }
+    resetProviderFlow({ providersLoading: true });
+    els.loginError.classList.add("hidden");
+    els.loginProviderList.innerHTML = '<p class="modal-muted">Loading providers…</p>';
+    showProviderStep();
+    sendWS({ type: "providers_list" });
+  });
+  els.loginProviderSearch.addEventListener("input", () => {
+    state.login.providerQuery = els.loginProviderSearch.value || "";
+    renderProvidersList();
+  });
   els.btnCopyLoginUrl.addEventListener("click", async () => {
     const ok = await copyTextFallback(state.login?.url || els.loginUrlRaw.value);
     showToast(ok ? "Sign-in link copied!" : "Select the URL box below to copy");
   });
   els.loginUrlRaw.addEventListener("focus", () => els.loginUrlRaw.select());
-  els.btnSubmitLoginCode.addEventListener("click", () => {
-    const code = els.loginCodeInput.value.trim();
-    if (!code) {
-      showToast("Paste the authorization code or callback URL first");
-      return;
-    }
-    sendWS({ type: "submit_login_code", code });
-  });
+  els.btnSubmitLoginCode.addEventListener("click", submitLoginCode);
   els.loginCodeInput.addEventListener("keydown", (e) => {
     if (e.key === "Enter") {
       e.preventDefault();
-      els.btnSubmitLoginCode.click();
+      submitLoginCode();
     }
   });
+  if (els.btnOpenProviders) els.btnOpenProviders.addEventListener("click", openProvidersModal);
+  if (els.btnOpenDesktop) els.btnOpenDesktop.addEventListener("click", openDesktopUI);
 
   // ========================================================================
   // WebSocket Connection (Ingress-Relative ./ws)
@@ -556,19 +811,25 @@
       case "auth_required":
         state.authRequired = true;
         if (state.settings.page) renderSettings();
-        showBanner("Sign in with Google to start chatting.", {
+        showBanner("Connect a provider to start chatting.", {
           isError: false,
           actions:
             state.isAdmin === false
               ? []
               : [
-                  { label: "Sign in with Google", onClick: startGoogleLogin },
+                  { label: "Connect provider", onClick: openProvidersModal },
                   { label: "Terminal", onClick: openTerminalView },
                 ],
         });
         break;
       case "login_update":
-        applyLoginState(msg.login);
+        applyLoginUpdate(msg.login && typeof msg.login === "object" ? msg.login : msg);
+        break;
+      case "providers_list":
+        state.login.providers = Array.isArray(msg.providers) ? msg.providers : [];
+        state.login.providersLoading = false;
+        state.login.providersError = msg.error ? String(msg.error) : "";
+        renderProvidersList();
         break;
       case "sessions_list":
         state.sessions = msg.sessions || [];
@@ -614,17 +875,25 @@
         }
         break;
       case "mode_update":
-        if (msg.modes) state.modes = msg.modes;
+        if (msg.modes) state.modes = normalizeModeEntries(msg.modes);
+        if (msg.modes && !Array.isArray(msg.modes) && msg.modes.currentModeId && !msg.currentModeId) {
+          state.currentModeId = msg.modes.currentModeId;
+        }
         if (msg.currentModeId) {
-          state.modes.currentModeId = msg.currentModeId;
+          state.currentModeId = msg.currentModeId;
           const modeOpt = state.configOptions.find((c) => c.id === "mode");
           if (modeOpt) modeOpt.currentValue = msg.currentModeId;
         }
+        if (Array.isArray(msg.models)) state.models = msg.models;
+        if ("allowedModels" in msg) state.allowedModels = Array.isArray(msg.allowedModels) ? msg.allowedModels : null;
         if (typeof msg.turboMode === "boolean") state.turboMode = msg.turboMode;
         renderControls();
         break;
       case "config_update":
-        state.configOptions = msg.configOptions || [];
+        if (Array.isArray(msg.configOptions)) state.configOptions = msg.configOptions;
+        if (Array.isArray(msg.models)) state.models = msg.models;
+        if ("allowedModels" in msg) state.allowedModels = Array.isArray(msg.allowedModels) ? msg.allowedModels : null;
+        if (Array.isArray(msg.modes)) state.modes = normalizeModeEntries(msg.modes);
         renderControls();
         break;
       case "commands_update":
@@ -691,6 +960,7 @@
         break;
       case "turn_error":
         state.isRunning = false;
+        state.confirmUndoMessageId = null;
         updateRunningUI();
         showBanner(msg.error || "Agent turn failed", { isError: true });
         break;
@@ -706,6 +976,26 @@
         if (state.loadingOlderHistory) {
           state.loadingOlderHistory = false;
           renderTimeline();
+        }
+        if (Object.keys(state.diffLoading).length) {
+          state.diffLoading = {};
+          renderTimeline();
+        }
+        if (els.loginModal && !els.loginModal.classList.contains("hidden")) {
+          if (state.login.providersLoading) {
+            state.login.providersLoading = false;
+            state.login.providersError = msg.error || "Could not load providers.";
+            renderProvidersList();
+          } else if (state.login.active || state.login.status === "starting") {
+            state.login.active = false;
+            state.login.status = "error";
+            state.login.error = msg.error || "Connection failed";
+            els.loginLoading.classList.add("hidden");
+            els.loginProviders.classList.add("hidden");
+            els.loginBody.classList.remove("hidden");
+            els.loginError.textContent = state.login.error;
+            els.loginError.classList.remove("hidden");
+          }
         }
         if (btwCtrl) btwCtrl.handleError();
         showToast(msg.error || "Error");
@@ -752,7 +1042,7 @@
         break;
       case "settings_result":
         if (msg.ok && msg.action === "addon" && msg.message !== "Saved and applied.") state.settings.addonChanged = true;
-        if (msg.ok && (msg.action === "app_toggle" || msg.action === "app_sync_mcp") && typeof msg.message === "string" && msg.message.includes("Restart agy")) {
+        if (msg.ok && (msg.action === "app_toggle" || msg.action === "app_sync_mcp") && typeof msg.message === "string" && msg.message.includes("Restart OpenCode")) {
           state.settings.mcpChanged = true;
         }
         if (!msg.ok && msg.action === "agy") state.settings.agyChanged = false;
@@ -773,15 +1063,29 @@
       case "prompt_queued":
         showToast("Follow-up queued");
         break;
-      case "background_update":
+      case "background_update": {
         if (!msg.sessionId || msg.sessionId === state.sessionId) {
-          state.backgroundActivities = Array.isArray(msg.backgroundActivities)
-            ? msg.backgroundActivities
-            : [];
-          renderBackgroundActivities();
-          updateRunningUI();
+          let systemChanged = false;
+          const isSystemKind = (k) => k === "compaction" || k === "retry";
+          if (Array.isArray(msg.backgroundActivities)) {
+            msg.backgroundActivities.forEach((act) => {
+              const k = act && (act.kind || act.type);
+              if (isSystemKind(k)) {
+                upsertSystemTimelineItem(k, act);
+                systemChanged = true;
+              }
+            });
+            state.backgroundActivities = msg.backgroundActivities;
+            renderBackgroundActivities();
+            updateRunningUI();
+          } else if (isSystemKind(msg.kind)) {
+            upsertSystemTimelineItem(msg.kind, msg);
+            systemChanged = true;
+          }
+          if (systemChanged) renderTimeline();
         }
         break;
+      }
       case "running_sessions": {
         const prevWaitingActive = state.waitingSessionIds.includes(state.sessionId);
         state.runningSessionIds = Array.isArray(msg.runningSessionIds) ? msg.runningSessionIds : [];
@@ -819,6 +1123,27 @@
           renderSessions();
         }
         showToast("Conversation forked");
+        break;
+      case "session_diff_result":
+        if (msg.messageId) {
+          state.turnDiffs[msg.messageId] = Array.isArray(msg.files) ? msg.files : [];
+          delete state.diffLoading[msg.messageId];
+          renderTimeline();
+        }
+        break;
+      case "revert_staged": {
+        const n = Array.isArray(msg.files) ? msg.files.length : 0;
+        showToast(n ? `Undo staged · ${n} file${n === 1 ? "" : "s"}` : "Undo staged");
+        break;
+      }
+      case "revert_committed":
+        state.turnDiffs = {};
+        showToast("Turn undone");
+        renderTimeline();
+        break;
+      case "revert_cleared":
+        showToast("Undo cleared");
+        renderTimeline();
         break;
     }
   }
@@ -868,6 +1193,7 @@
   }
 
   function applyStateSync(s) {
+    const prevSessionId = state.sessionId;
     state.loadingSessionId = null;
     state.loadingSessionTitle = "";
     if (els.sessionLoading) {
@@ -883,19 +1209,36 @@
     state.authRequired = Boolean(s.authRequired);
     state.workingDir = s.workingDir || "";
     state.sessionId = s.sessionId || null;
+    if (prevSessionId !== state.sessionId) {
+      resetTurnUiState();
+    }
     state.title = s.title || "New Chat";
     state.isRunning = Boolean(s.isRunning);
     state.runningSessionIds = Array.isArray(s.runningSessionIds) ? s.runningSessionIds : [];
     state.waitingSessionIds = Array.isArray(s.waitingSessionIds) ? s.waitingSessionIds : [];
     state.unreadSessionIds = Array.isArray(s.unreadSessionIds) ? s.unreadSessionIds : [];
-    state.modes = s.modes || {};
+    state.modes = normalizeModeEntries(s.modes);
     state.isAdmin = s.isAdmin !== false;
     if (els.btnOpenTerminal) {
       els.btnOpenTerminal.classList.toggle("hidden", !state.isAdmin);
     }
+    if (els.btnOpenProviders) {
+      els.btnOpenProviders.classList.toggle("hidden", !state.isAdmin);
+    }
+    if (els.btnOpenDesktop) {
+      els.btnOpenDesktop.classList.toggle("hidden", !state.isAdmin);
+    }
     state.allowTurbo = Boolean(s.allowTurbo);
     state.turboMode = Boolean(s.turboMode);
     state.configOptions = s.configOptions || [];
+    state.models = Array.isArray(s.models) ? s.models : [];
+    state.allowedModels = Array.isArray(s.allowedModels) ? s.allowedModels : null;
+    const syncModeOpt = state.configOptions.find((c) => c.id === "mode");
+    state.currentModeId =
+      s.currentModeId ||
+      (s.modes && !Array.isArray(s.modes) && s.modes.currentModeId) ||
+      (syncModeOpt && syncModeOpt.currentValue) ||
+      "default";
     state.availableCommands = s.availableCommands || [];
     state.usage = s.usage || {};
     state.accountTier = s.accountTier || state.accountTier || null;
@@ -920,17 +1263,17 @@
     updateBackgroundRunningBadge();
     updateSendEnabled();
 
-    if (s.login && (s.login.active || s.login.status === "error")) {
-      applyLoginState(s.login);
+    if (s.login && (s.login.active || s.login.state === "error" || s.login.status === "error")) {
+      applyLoginUpdate(s.login);
     }
 
     if (s.authRequired) {
-      showBanner("Sign in with Google to start chatting.", {
+      showBanner("Connect a provider to start chatting.", {
         actions:
           state.isAdmin === false
             ? []
             : [
-                { label: "Sign in with Google", onClick: startGoogleLogin },
+                { label: "Connect provider", onClick: openProvidersModal },
                 { label: "Terminal", onClick: openTerminalView },
               ],
       });
@@ -951,7 +1294,7 @@
 
   function setAgentVersion(version) {
     state.agentVersion = String(version || "");
-    els.agentVersion.textContent = state.agentVersion ? `agy ${state.agentVersion} · Home Assistant` : "Home Assistant";
+    els.agentVersion.textContent = state.agentVersion ? `OpenCode ${state.agentVersion} · Home Assistant` : "Home Assistant";
   }
 
   function appendTimelineText(role, text, timestamp, messageId) {
@@ -977,8 +1320,59 @@
     }
   }
 
+  function normalizeModeEntries(raw) {
+    if (Array.isArray(raw)) return raw.filter((m) => m && (m.id || m.name));
+    if (raw && Array.isArray(raw.availableModes)) return raw.availableModes;
+    return [];
+  }
+
+  function resetTurnUiState() {
+    state.turnDiffs = {};
+    state.diffLoading = {};
+    state.openTurnFiles = new Set();
+    state.confirmUndoMessageId = null;
+    if (state.confirmUndoTimer) {
+      clearTimeout(state.confirmUndoTimer);
+      state.confirmUndoTimer = null;
+    }
+  }
+
+  function parseTodoEntries(tc) {
+    if (!tc || !/^(todowrite|todo)$/i.test(String(tc.name || ""))) return null;
+    let args = tc.args;
+    if (typeof args === "string") {
+      try {
+        args = JSON.parse(args);
+      } catch {
+        args = null;
+      }
+    }
+    const list = args
+      ? Array.isArray(args.todos)
+        ? args.todos
+        : Array.isArray(args.items)
+        ? args.items
+        : Array.isArray(args)
+        ? args
+        : null
+      : null;
+    if (!list || !list.length) return null;
+    const entries = list
+      .filter((t) => t && (t.content || t.text || t.title))
+      .map((t) => ({
+        content: t.content || t.text || t.title || "",
+        status: t.status === "cancelled" ? "skipped" : t.status || "pending",
+      }));
+    return entries.length ? entries : null;
+  }
+
   function upsertToolCall(tc) {
     if (!tc) return;
+    const todos = parseTodoEntries(tc);
+    if (todos) {
+      upsertPlan(todos);
+      return;
+    }
     for (let i = state.timeline.length - 1; i >= 0; i--) {
       if (state.timeline[i].type === "tool_call" && state.timeline[i].toolCallId === tc.toolCallId) {
         state.timeline[i] = tc;
@@ -986,6 +1380,51 @@
       }
     }
     state.timeline.push(tc);
+  }
+
+  function upsertSystemTimelineItem(type, info) {
+    const data = {
+      attempt: info && info.attempt !== undefined ? info.attempt : undefined,
+      at: info && info.at !== undefined ? info.at : undefined,
+      state: (info && (info.state || info.status)) || "",
+      message: (info && (info.message || info.summary || info.text || info.error)) || "",
+    };
+    for (let i = state.timeline.length - 1; i >= 0; i--) {
+      const it = state.timeline[i];
+      if (it.type === "user") break;
+      if (it.type === type) {
+        Object.assign(it, data);
+        return;
+      }
+    }
+    state.timeline.push(Object.assign({ type }, data));
+  }
+
+  function isTurnEndAssistantItem(item) {
+    if (!item || item.type !== "assistant") return false;
+    const idx = state.timeline.indexOf(item);
+    if (idx < 0) return false;
+    for (let i = idx + 1; i < state.timeline.length; i++) {
+      const t = state.timeline[i].type;
+      if (t === "user") return true;
+      if (t === "assistant") return false;
+    }
+    return true;
+  }
+
+  function requestTurnDiff(messageId) {
+    if (!messageId || !state.sessionId) return;
+    if (Array.isArray(state.turnDiffs[messageId]) || state.diffLoading[messageId]) return;
+    state.diffLoading[messageId] = true;
+    sendWS({ type: "session_diff", sessionId: state.sessionId, messageId });
+  }
+
+  function clearUndoConfirm() {
+    if (state.confirmUndoTimer) {
+      clearTimeout(state.confirmUndoTimer);
+      state.confirmUndoTimer = null;
+    }
+    state.confirmUndoMessageId = null;
   }
 
   function populateAssistantBubble(div, item) {
@@ -1025,6 +1464,51 @@
         sendWS({ type: "fork_session", sessionId: state.sessionId, messageId: item.messageId });
       });
       footer.appendChild(fBtn);
+    }
+    if (item.messageId && state.sessionId && isTurnEndAssistantItem(item)) {
+      const files = state.turnDiffs[item.messageId];
+      const filesBtn = document.createElement("button");
+      filesBtn.type = "button";
+      filesBtn.className = "msg-fork-btn turn-files-btn";
+      filesBtn.textContent = Array.isArray(files) ? `Changed files (${files.length})` : "Changed files";
+      filesBtn.title = "View files changed in this turn";
+      filesBtn.addEventListener("click", () => {
+        if (state.openTurnFiles.has(item.messageId)) {
+          state.openTurnFiles.delete(item.messageId);
+        } else {
+          if (!Array.isArray(state.turnDiffs[item.messageId])) requestTurnDiff(item.messageId);
+          state.openTurnFiles.add(item.messageId);
+        }
+        renderTimeline();
+      });
+      footer.appendChild(filesBtn);
+
+      const undoBtn = document.createElement("button");
+      undoBtn.type = "button";
+      undoBtn.className = "msg-fork-btn danger";
+      undoBtn.textContent = state.confirmUndoMessageId === item.messageId ? "Tap again to undo" : "Undo";
+      undoBtn.title = "Undo the file changes from this turn";
+      undoBtn.disabled = Boolean(state.isRunning || state.loadingSessionId);
+      undoBtn.addEventListener("click", () => {
+        if (undoBtn.disabled) return;
+        if (state.confirmUndoMessageId === item.messageId) {
+          clearUndoConfirm();
+          renderTimeline();
+          sendWS({ type: "revert_turn", sessionId: state.sessionId, messageId: item.messageId });
+          return;
+        }
+        clearUndoConfirm();
+        state.confirmUndoMessageId = item.messageId;
+        state.confirmUndoTimer = setTimeout(() => {
+          if (state.confirmUndoMessageId === item.messageId) {
+            state.confirmUndoMessageId = null;
+            state.confirmUndoTimer = null;
+            renderTimeline();
+          }
+        }, 4000);
+        renderTimeline();
+      });
+      footer.appendChild(undoBtn);
     }
     const timeEl = createMessageTimeEl(item.timestamp);
     if (timeEl) footer.appendChild(timeEl);
@@ -1077,29 +1561,152 @@
   // Controls, Usage & Sessions Rendering
   // ========================================================================
 
+  function getModeEntries() {
+    return Array.isArray(state.modes) ? state.modes : [];
+  }
+
+  function getCurrentModeId() {
+    const modeOpt = state.configOptions.find((c) => c.id === "mode");
+    return state.currentModeId || (modeOpt && modeOpt.currentValue) || "default";
+  }
+
+  function normalizeAllowedModels() {
+    if (!Array.isArray(state.allowedModels)) return null;
+    const map = new Map();
+    state.allowedModels.forEach((raw) => {
+      const s = String(raw || "").trim();
+      if (!s) return;
+      const hash = s.indexOf("#");
+      const id = hash >= 0 ? s.slice(0, hash) : s;
+      const variant = hash >= 0 ? s.slice(hash + 1) : "";
+      if (!id) return;
+      if (hash < 0) {
+        map.set(id, null);
+        return;
+      }
+      const cur = map.get(id);
+      if (cur === null) return;
+      if (!cur) map.set(id, new Set([variant]));
+      else cur.add(variant);
+    });
+    return map;
+  }
+
+  function isModelChoiceAllowed(modelId, variant) {
+    if (!Array.isArray(state.allowedModels)) return true;
+    return state.allowedModels.some((raw) => {
+      const s = String(raw || "").trim();
+      const hash = s.indexOf("#");
+      const id = hash >= 0 ? s.slice(0, hash) : s;
+      if (id !== modelId) return false;
+      if (hash < 0) return true;
+      return !variant || s.slice(hash + 1) === variant;
+    });
+  }
+
+  function getModelChoices() {
+    const modelOpt = state.configOptions.find((c) => c.id === "model");
+    const thinkOpt = state.configOptions.find((c) => c.id === "thought_level");
+    let base;
+    if (Array.isArray(state.models) && state.models.length) {
+      base = state.models
+        .filter((m) => m && (m.id || m.value))
+        .map((m) => ({
+          id: m.id || m.value,
+          name: m.name || m.id || m.value,
+          providerName:
+            m.providerName || m.provider || String(m.id || m.value || "").split("/")[0] || "Provider",
+          variants: Array.isArray(m.variants) ? m.variants.slice() : [],
+        }));
+    } else {
+      const efforts = (thinkOpt?.options || []).map((o) => o.value);
+      base = (modelOpt?.options || []).map((o) => ({
+        id: o.value,
+        name: o.name || o.value,
+        providerName: o.providerName || "Models",
+        variants: efforts.slice(),
+      }));
+    }
+    const allowed = normalizeAllowedModels();
+    if (!allowed) return base;
+    const out = [];
+    base.forEach((m) => {
+      if (!allowed.has(m.id)) return;
+      const rule = allowed.get(m.id);
+      if (rule === null) out.push(m);
+      else out.push(Object.assign({}, m, { variants: Array.from(rule) }));
+    });
+    return out;
+  }
+
   function getSessionControls() {
     const modelOpt = state.configOptions.find((c) => c.id === "model");
     const thinkOpt = state.configOptions.find((c) => c.id === "thought_level");
     const modeOpt = state.configOptions.find((c) => c.id === "mode");
+    const modeEntries = getModeEntries()
+      .map((m) => ({ value: m.id, name: m.name || m.id, description: m.description || "" }))
+      .filter((m) => m.value);
     const rawModeOptions =
-      modeOpt && modeOpt.options
-        ? modeOpt.options
-        : (state.modes.availableModes || []).map((m) => ({ value: m.id, name: m.name, description: m.description }));
+      modeEntries.length > 0 ? modeEntries : modeOpt && modeOpt.options ? modeOpt.options : [];
     const modeOptions = rawModeOptions.map((m) => ({ ...m }));
     if (state.allowTurbo && state.isAdmin !== false && !modeOptions.some((m) => m.value === "turbo")) {
       modeOptions.push({ value: "turbo", name: uiLabel("⚡", "Turbo") });
     }
-    const rawCurrentMode =
-      state.modes.currentModeId || (modeOpt && modeOpt.currentValue) || "default";
+    const rawCurrentMode = getCurrentModeId();
     const isTurboActive = state.turboMode && rawCurrentMode !== "plan";
     const effectiveMode = isTurboActive ? "turbo" : rawCurrentMode;
-    const activeModel = (modelOpt?.options || []).find((o) => o.value === modelOpt?.currentValue) || null;
-    const activeThink = (thinkOpt?.options || []).find((o) => o.value === thinkOpt?.currentValue) || null;
+
+    const modelChoices = getModelChoices();
+    const currentModelId = modelOpt ? modelOpt.currentValue : "";
+    const activeChoice = modelChoices.find((m) => m.id === currentModelId) || null;
+    const activeModel = activeChoice
+      ? { value: activeChoice.id, name: activeChoice.name }
+      : (modelOpt?.options || []).find((o) => o.value === currentModelId) || null;
+    const currentEffort = thinkOpt ? thinkOpt.currentValue : "";
+    let effortOptions;
+    if (activeChoice) {
+      effortOptions = activeChoice.variants.map((v) => ({
+        value: v,
+        name: String(v).charAt(0).toUpperCase() + String(v).slice(1),
+      }));
+    } else {
+      effortOptions = (thinkOpt?.options || []).map((o) => ({ value: o.value, name: o.name }));
+      if (!effortOptions.length && currentEffort) {
+        effortOptions.push({
+          value: currentEffort,
+          name: String(currentEffort).charAt(0).toUpperCase() + String(currentEffort).slice(1),
+        });
+      }
+    }
+    const activeThink =
+      effortOptions.find((o) => o.value === currentEffort) ||
+      (currentEffort && effortOptions.length
+        ? {
+            value: currentEffort,
+            name: String(currentEffort).charAt(0).toUpperCase() + String(currentEffort).slice(1),
+          }
+        : null);
     const activeMode = modeOptions.find((o) => o.value === effectiveMode) || null;
-    return { modelOpt, thinkOpt, modeOptions, effectiveMode, isTurboActive, activeModel, activeThink, activeMode };
+    return {
+      modelOpt,
+      thinkOpt,
+      modeOptions,
+      effectiveMode,
+      currentModelId,
+      currentEffort,
+      modelChoices,
+      effortOptions,
+      isTurboActive,
+      activeModel,
+      activeThink,
+      activeMode,
+    };
   }
 
   function contextPercent() {
+    if (state.usage && typeof state.usage.contextPct === "number") {
+      return Math.max(0, Math.min(100, Math.round(state.usage.contextPct)));
+    }
     const used = Number(state.usage.used || 0);
     const size = Number(state.usage.size || 0);
     return size > 0 ? Math.min(100, Math.round((used / size) * 100)) : null;
@@ -1144,14 +1751,105 @@
     sendWS({ type: "set_mode", modeId: chosen });
   }
 
+  function chooseModelVariant(modelId, variant) {
+    const choice = getModelChoices().find((m) => m.id === modelId);
+    const v = variant && choice && choice.variants.includes(variant) ? variant : "";
+    if (variant && !v) {
+      showToast("That effort is not available for this model");
+      return;
+    }
+    if (!isModelChoiceAllowed(modelId, v)) {
+      showToast("That model or effort is not allowed for your account");
+      return;
+    }
+    setSessionModel(modelId);
+    if (v) setSessionEffort(v);
+    closeInfoModal();
+  }
+
+  function chooseModel(modelId) {
+    const choice = getModelChoices().find((m) => m.id === modelId);
+    if (!choice) {
+      showToast("That model is not available");
+      return;
+    }
+    const c = getSessionControls();
+    let variant = "";
+    if (choice.variants.length) {
+      variant = choice.variants.includes(c.currentEffort) ? c.currentEffort : choice.variants[0];
+    }
+    chooseModelVariant(modelId, variant);
+  }
+
+  function openModelPicker() {
+    const c = getSessionControls();
+    const choices = c.modelChoices;
+    const wrap = document.createElement("div");
+    wrap.className = "usage-modal-content model-picker";
+    if (!choices.length) {
+      const empty = document.createElement("p");
+      empty.className = "modal-muted";
+      empty.textContent = "No models are available for this account yet.";
+      wrap.appendChild(empty);
+      openInfoModal("Choose model", wrap);
+      return;
+    }
+    const providerNames = [];
+    choices.forEach((m) => {
+      if (!providerNames.includes(m.providerName)) providerNames.push(m.providerName);
+    });
+    providerNames.forEach((providerName) => {
+      const grp = document.createElement("div");
+      grp.className = "usage-group";
+      const title = document.createElement("div");
+      title.className = "usage-group-title";
+      title.textContent = providerName;
+      grp.appendChild(title);
+      choices
+        .filter((m) => m.providerName === providerName)
+        .forEach((m) => {
+          const row = document.createElement("div");
+          row.className = "model-choice";
+          const modelBtn = document.createElement("button");
+          modelBtn.type = "button";
+          modelBtn.className =
+            "secondary-btn compact model-choice-btn" + (m.id === c.currentModelId ? " active" : "");
+          modelBtn.textContent = m.name;
+          modelBtn.addEventListener("click", () => chooseModel(m.id));
+          row.appendChild(modelBtn);
+          if (m.variants.length) {
+            const chips = document.createElement("div");
+            chips.className = "effort-chips";
+            m.variants.forEach((v) => {
+              const chip = document.createElement("button");
+              chip.type = "button";
+              chip.className =
+                "meta-pill effort-chip" +
+                (m.id === c.currentModelId && v === c.currentEffort ? " active" : "");
+              chip.textContent = String(v).charAt(0).toUpperCase() + String(v).slice(1);
+              chip.addEventListener("click", () => chooseModelVariant(m.id, v));
+              chips.appendChild(chip);
+            });
+            row.appendChild(chips);
+          }
+          grp.appendChild(row);
+        });
+      wrap.appendChild(grp);
+    });
+    openInfoModal("Choose model", wrap);
+  }
+
   function renderUsage() {
     if (els.pillContext) {
       const pct = contextPercent();
       const used = Number(state.usage.used || 0);
       const size = Number(state.usage.size || 0);
-      if (pct !== null && size > 0) {
+      if (pct !== null && (size > 0 || typeof state.usage.contextPct === "number")) {
         els.pillContext.textContent = `ctx ${pct}%`;
-        els.pillContext.title = `Context: ${used.toLocaleString()} / ${size.toLocaleString()} tokens (${pct}%) — tap for /usage`;
+        els.pillContext.title =
+          size > 0
+            ? `Context: ${used.toLocaleString()} / ${size.toLocaleString()} tokens (${pct}%) — tap for /usage`
+            : `Context: ${pct}% — tap for /usage`;
         els.pillContext.classList.remove("hidden");
         els.pillContext.classList.toggle("warn", pct >= 60 && pct < 85);
         els.pillContext.classList.toggle("danger", pct >= 85);
@@ -1644,8 +2342,15 @@
         div.dataset.idx = String(idx);
         populateAssistantBubble(div, item);
         frag.appendChild(div);
+        if (item.messageId && state.openTurnFiles.has(item.messageId)) {
+          frag.appendChild(renderTurnFilesCard(item));
+        }
       } else if (item.type === "plan") {
         frag.appendChild(renderPlanCard(item));
+      } else if (item.type === "compaction") {
+        frag.appendChild(renderCompactionCard(item));
+      } else if (item.type === "retry") {
+        frag.appendChild(renderRetryCard(item));
       }
     }
 
@@ -1822,6 +2527,31 @@
     const body = document.createElement("div");
     body.className = "tool-body";
 
+    const inlineDiff = /^(edit|write|patch)$/i.test(String(tc.name || "")) ? tc.diff : "";
+    if (inlineDiff) {
+      const diffDetails = document.createElement("details");
+      diffDetails.className = "tool-card inline-diff";
+      const dSum = document.createElement("summary");
+      const dTitle = document.createElement("span");
+      dTitle.className = "tool-title";
+      dTitle.textContent = toolFilePath(tc) || "Diff";
+      const dBadge = document.createElement("span");
+      dBadge.className = "tool-badge";
+      dBadge.textContent = diffStatsLabel(inlineDiff);
+      dSum.append(dTitle, dBadge);
+      diffDetails.appendChild(dSum);
+      const dBody = document.createElement("div");
+      dBody.className = "tool-body";
+      const dView = document.createElement("div");
+      dView.className = "diff-view";
+      appendPatchLines(dView, inlineDiff);
+      dBody.appendChild(dView);
+      diffDetails.appendChild(dBody);
+      body.appendChild(diffDetails);
+      details.appendChild(body);
+      return details;
+    }
+
     if (tc.args && Object.keys(tc.args).length) {
       const pre = document.createElement("pre");
       pre.className = "tool-pre";
@@ -1856,13 +2586,55 @@
     return details;
   }
 
+  function toolFilePath(tc) {
+    const args = tc && tc.args && typeof tc.args === "object" ? tc.args : {};
+    return tc.filePath || tc.file_path || tc.path || args.filePath || args.file_path || args.path || args.Path || "";
+  }
+
   function summarizeToolTitle(tc) {
     if (tc.title && tc.title !== tc.name) return tc.title;
     const args = tc.args || {};
     if (args.CommandLine) return args.CommandLine;
     if (args.Path) return `${tc.name || "file"}: ${args.Path}`;
+    const path = toolFilePath(tc);
+    if (path && /^(edit|write|patch|read)$/i.test(String(tc.name || ""))) {
+      return `${tc.name || "file"}: ${path}`;
+    }
     if (args.toolSummary) return args.toolSummary;
     return tc.title || tc.name || "Running tool…";
+  }
+
+  function appendPatchLines(container, patch, maxLines = 400) {
+    const lines = String(patch || "").split("\n");
+    const shown = lines.slice(0, maxLines);
+    shown.forEach((ln) => {
+      const div = document.createElement("div");
+      let cls = "diff-line";
+      if (ln.startsWith("+") && !ln.startsWith("+++")) cls += " add";
+      else if (ln.startsWith("-") && !ln.startsWith("---")) cls += " del";
+      else if (ln.startsWith("@@") || ln.startsWith("diff ") || ln.startsWith("index ")) cls += " meta";
+      div.className = cls;
+      div.textContent = ln;
+      container.appendChild(div);
+    });
+    if (lines.length > maxLines) {
+      const more = document.createElement("div");
+      more.className = "diff-line meta";
+      more.textContent = `… ${lines.length - maxLines} more lines`;
+      container.appendChild(more);
+    }
+  }
+
+  function diffStatsLabel(patch) {
+    let add = 0;
+    let del = 0;
+    String(patch || "")
+      .split("\n")
+      .forEach((ln) => {
+        if (ln.startsWith("+") && !ln.startsWith("+++")) add += 1;
+        else if (ln.startsWith("-") && !ln.startsWith("---")) del += 1;
+      });
+    return `+${add} −${del}`;
   }
 
   function renderDiffBlock(diff) {
@@ -1892,6 +2664,119 @@
       });
     }
     return wrap;
+  }
+
+  function renderTurnFilesCard(item) {
+    const messageId = item.messageId;
+    const files = state.turnDiffs[messageId];
+    const details = document.createElement("details");
+    details.className = "tool-card turn-files-card";
+    details.setAttribute("data-key", "turn-files-" + messageId);
+    details.open = true;
+    details.addEventListener("toggle", () => {
+      if (!details.open) {
+        state.openTurnFiles.delete(messageId);
+      }
+    });
+
+    const sum = document.createElement("summary");
+    const title = document.createElement("span");
+    title.className = "tool-title";
+    title.textContent = Array.isArray(files) ? `Changed files (${files.length})` : "Changed files";
+    const badge = document.createElement("span");
+    badge.className = "tool-badge";
+    badge.textContent = Array.isArray(files)
+      ? `${files.length} file${files.length === 1 ? "" : "s"}`
+      : state.diffLoading[messageId]
+      ? "Loading…"
+      : "Not loaded";
+    sum.append(title, badge);
+    details.appendChild(sum);
+
+    const body = document.createElement("div");
+    body.className = "tool-body";
+    if (!Array.isArray(files)) {
+      const p = document.createElement("p");
+      p.className = "modal-muted";
+      p.textContent = state.diffLoading[messageId]
+        ? "Loading changed files…"
+        : "Changed files have not been loaded for this turn.";
+      body.appendChild(p);
+    } else if (!files.length) {
+      const p = document.createElement("p");
+      p.className = "modal-muted";
+      p.textContent = "No files changed in this turn.";
+      body.appendChild(p);
+    } else {
+      files.forEach((f) => {
+        const fileInfo = f || {};
+        const head = document.createElement("div");
+        head.className = "diff-file";
+        const stats = [];
+        if (fileInfo.additions !== undefined && fileInfo.additions !== null) stats.push(`+${fileInfo.additions}`);
+        if (fileInfo.deletions !== undefined && fileInfo.deletions !== null) stats.push(`−${fileInfo.deletions}`);
+        head.textContent = [fileInfo.file || "file", stats.join(" "), fileInfo.status || ""]
+          .filter(Boolean)
+          .join(" · ");
+        body.appendChild(head);
+        const view = document.createElement("div");
+        view.className = "diff-view";
+        appendPatchLines(view, fileInfo.patch || fileInfo.diff || "");
+        body.appendChild(view);
+      });
+    }
+    details.appendChild(body);
+    return details;
+  }
+
+  function renderCompactionCard(item) {
+    const inProgress = item.state === "started" || item.state === "in_progress" || item.status === "in_progress";
+    const failed = item.state === "failed" || item.status === "failed";
+    const card = document.createElement("div");
+    card.className = "plan-card compaction-card";
+    const header = document.createElement("div");
+    header.className = "plan-card-header";
+    const title = document.createElement("span");
+    title.className = "plan-card-title";
+    title.textContent = failed ? "Compaction failed" : inProgress ? "Compacting context…" : "Context compacted";
+    const count = document.createElement("span");
+    count.className = "plan-card-count" + (failed || inProgress ? "" : " done");
+    count.textContent = failed ? "✕" : inProgress ? "…" : "✓";
+    header.append(title, count);
+    card.appendChild(header);
+    const note = item.message || item.summary || item.text || item.detail || "";
+    if (note) {
+      const p = document.createElement("div");
+      p.className = "usage-bucket-note";
+      p.textContent = note;
+      card.appendChild(p);
+    }
+    return card;
+  }
+
+  function renderRetryCard(item) {
+    const card = document.createElement("div");
+    card.className = "plan-card retry-card";
+    const header = document.createElement("div");
+    header.className = "plan-card-header";
+    const title = document.createElement("span");
+    title.className = "plan-card-title";
+    title.textContent = "Retrying request";
+    const count = document.createElement("span");
+    count.className = "plan-card-count";
+    count.textContent = item.attempt ? `Attempt ${item.attempt}` : "Retry";
+    header.append(title, count);
+    card.appendChild(header);
+    const parts = [];
+    if (item.message) parts.push(item.message);
+    if (item.at) parts.push(`Next try at ${new Date(item.at).toLocaleTimeString()}`);
+    if (parts.length) {
+      const p = document.createElement("div");
+      p.className = "usage-bucket-note";
+      p.textContent = parts.join(" · ");
+      card.appendChild(p);
+    }
+    return card;
   }
 
   function renderPlanCard(plan) {
@@ -2064,7 +2949,13 @@
 
       const lbl = document.createElement("span");
       lbl.className = "bg-activity-label";
-      lbl.textContent = act.label || "Background task";
+      lbl.textContent =
+        act.label ||
+        (act.kind === "compaction"
+          ? "Compacting context"
+          : act.kind === "retry"
+          ? "Retrying"
+          : "Background task");
 
       const meta = document.createElement("span");
       meta.className = "bg-activity-meta";
@@ -2100,7 +2991,7 @@
       ? `Listening (${voiceApi.getEffectiveVoiceLang()})…`
       : state.isRunning
       ? "Queue follow-up…"
-      : "Message Antigravity…";
+      : "Message OpenCode…";
     if (els.typingLabel) {
       const bgs = state.backgroundActivities || [];
       if (state.isRunning && bgs.length > 0) {
@@ -2301,12 +3192,12 @@
         }
         return;
       }
-      if (cmdToken === "artifact" || cmdToken === "artifacts") {
+      if (cmdToken === "files" || cmdToken === "artifact" || cmdToken === "artifacts") {
         els.promptInput.value = "";
         autoResizeInput();
         hideSlashPopover();
         updateSendEnabled();
-        runLocalSlashCommand("artifact", rest);
+        runLocalSlashCommand("files", rest);
         return;
       }
       const localCmd = localSlashCommands.find((c) => c.name === cmdToken);
@@ -2354,19 +3245,19 @@
   const localSlashCommands = [
     { name: "btw", description: "Ask a read-only side question without interrupting the agent", tag: "app", instant: false },
     { name: "fork", description: "Fork the current conversation into a new branch", tag: "app", instant: true },
-    { name: "artifact", description: "View artifacts produced in this conversation", tag: "app", instant: true },
-    { name: "usage", description: "Show session tokens, context & account quota", tag: "app", instant: true },
-    { name: "model", description: "Open model & thinking level selector", tag: "app", instant: true },
-    { name: "mode", description: "Open execution mode selector", tag: "app", instant: true },
-    { name: "settings", description: "Open settings for agy, this chat and the add-on", tag: "app", instant: true },
+    { name: "files", description: "View session files changed in this conversation", tag: "app", instant: true },
+    { name: "usage", description: "Show session tokens, cost, context & 7-day stats", tag: "app", instant: true },
+    { name: "model", description: "Open model & effort picker", tag: "app", instant: true },
+    { name: "mode", description: "Open agent / mode selector", tag: "app", instant: true },
+    { name: "settings", description: "Open settings for OpenCode, this chat and the add-on", tag: "app", instant: true },
     { name: "conversations", description: "Browse, resume, or delete conversations", tag: "app", instant: true },
     { name: "new", description: "Start a new conversation", tag: "app", instant: true },
     { name: "clear", description: "Clear screen and start a new conversation", tag: "app", instant: true },
     { name: "mcp", description: "List configured MCP servers", tag: "cli", instant: true },
-    { name: "plugins", description: "List installed Antigravity plugins", tag: "cli", instant: true },
-    { name: "changelog", description: "View Antigravity CLI release notes", tag: "cli", instant: true },
+    { name: "plugins", description: "List installed OpenCode plugins", tag: "cli", instant: true },
+    { name: "changelog", description: "View OpenCode release notes", tag: "cli", instant: true },
     { name: "terminal", description: "Switch to fallback Terminal shell", tag: "app", instant: true },
-    { name: "restart", description: "Restart Antigravity ACP backend", tag: "app", instant: true },
+    { name: "restart", description: "Restart OpenCode backend", tag: "app", instant: true },
     { name: "help", description: "Show all slash commands & keyboard shortcuts", tag: "app", instant: true },
   ];
 
@@ -2406,7 +3297,7 @@
   });
 
   function runLocalSlashCommand(name, arg = "") {
-    if (name === "artifact" || name === "artifacts") {
+    if (name === "files" || name === "file" || name === "artifact" || name === "artifacts") {
       const targetName = String(arg || "").trim();
       if (targetName) {
         openArtifactDetail(targetName, state.sessionId);
@@ -2428,7 +3319,11 @@
       sendWS({ type: "fork_session", sessionId: state.sessionId });
       return;
     }
-    if (name === "model" || name === "mode") {
+    if (name === "model") {
+      openModelPicker();
+      return;
+    }
+    if (name === "mode") {
       openSettings("session");
       return;
     }
@@ -2451,10 +3346,10 @@
     }
     if (name === "restart") {
       if (state.isAdmin === false) {
-        showToast("Restarting ACP requires a Home Assistant administrator.");
+        showToast("Restart OpenCode requires a Home Assistant administrator.");
         return;
       }
-      showToast("Restarting ACP…");
+      showToast("Restarting OpenCode…");
       sendWS({ type: "restart_acp" });
       return;
     }
@@ -2467,7 +3362,7 @@
         usage: "Quota & Usage",
         mcp: "MCP Servers",
         plugins: "Installed Plugins",
-        changelog: "Antigravity CLI Changelog",
+        changelog: "OpenCode Changelog",
       };
       openInfoModal(
         titles[name],
@@ -2478,6 +3373,77 @@
     }
   }
 
+  function formatUsageCost(value) {
+    const n = Number(value);
+    if (!Number.isFinite(n)) return String(value);
+    return "$" + (Math.abs(n) >= 1 ? n.toFixed(2) : n.toFixed(4));
+  }
+
+  function formatUsageNumber(value) {
+    const n = Number(value);
+    return Number.isFinite(n) ? n.toLocaleString() : String(value);
+  }
+
+  function prettyStatLabel(key) {
+    return String(key || "")
+      .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+      .replace(/[_-]+/g, " ")
+      .replace(/^./, (c) => c.toUpperCase());
+  }
+
+  function appendUsageStatRow(parent, label, value) {
+    const stat = document.createElement("div");
+    stat.className = "usage-stat-row";
+    const lbl = document.createElement("span");
+    lbl.textContent = String(label);
+    const val = document.createElement("span");
+    val.className = "usage-stat-val";
+    val.textContent = String(value);
+    stat.append(lbl, val);
+    parent.appendChild(stat);
+  }
+
+  function appendUsageTokenRows(parent, tokens) {
+    if (!tokens || typeof tokens !== "object") return;
+    const labels = { input: "Input tokens", output: "Output tokens", reasoning: "Reasoning tokens" };
+    Object.keys(tokens).forEach((key) => {
+      const value = tokens[key];
+      if (value === undefined || value === null) return;
+      if (typeof value === "object" && !Array.isArray(value)) {
+        Object.keys(value).forEach((k) => {
+          if (value[k] === undefined || value[k] === null) return;
+          appendUsageStatRow(parent, `${labels[key] || prettyStatLabel(key)} ${k}`, formatUsageNumber(value[k]));
+        });
+      } else {
+        appendUsageStatRow(parent, labels[key] || `${prettyStatLabel(key)} tokens`, formatUsageNumber(value));
+      }
+    });
+  }
+
+  function appendUsageObjectRows(parent, obj, prefix) {
+    if (!obj || typeof obj !== "object") return;
+    Object.keys(obj).forEach((key) => {
+      const value = obj[key];
+      if (value === undefined || value === null) return;
+      const label = prefix ? `${prefix} · ${prettyStatLabel(key)}` : prettyStatLabel(key);
+      if (typeof value === "object" && !Array.isArray(value)) {
+        appendUsageObjectRows(parent, value, label);
+        return;
+      }
+      let text;
+      if (Array.isArray(value)) {
+        text = value.map((v) => (typeof v === "object" ? JSON.stringify(v) : String(v))).join(", ");
+      } else if (/cost|price|spend/i.test(key)) {
+        text = formatUsageCost(value);
+      } else if (typeof value === "number") {
+        text = formatUsageNumber(value);
+      } else {
+        text = String(value);
+      }
+      appendUsageStatRow(parent, label, text);
+    });
+  }
+
   function renderLocalCommandResult(msg) {
     const cmd = msg.command || "";
     if (cmd === "usage") {
@@ -2485,9 +3451,19 @@
       wrap.className = "usage-modal-content";
       const data = msg.data && typeof msg.data === "object" ? msg.data : null;
       const groups = data && Array.isArray(data.groups) ? data.groups : [];
+      const opencodeInfo = data && data.opencode && typeof data.opencode === "object" ? data.opencode : null;
+      const rawSession = data && data.session && typeof data.session === "object" ? data.session : null;
+      const newSession =
+        rawSession && (rawSession.tokens || rawSession.cost !== undefined || rawSession.contextPct !== undefined)
+          ? rawSession
+          : null;
+      const stats7d =
+        data && data.stats && data.stats.last7d && typeof data.stats.last7d === "object"
+          ? data.stats.last7d
+          : null;
 
-      let sessionInfo = data && data.session && typeof data.session === "object" ? data.session : null;
-      if (!sessionInfo && Number(state.usage.size || 0) > 0) {
+      let sessionInfo = rawSession && rawSession !== newSession ? rawSession : null;
+      if (!sessionInfo && !newSession && !opencodeInfo && !stats7d && Number(state.usage.size || 0) > 0) {
         const u = Number(state.usage.used || 0);
         const s = Number(state.usage.size || 0);
         sessionInfo = {
@@ -2498,6 +3474,69 @@
       }
 
       let renderedAny = false;
+
+      if (opencodeInfo) {
+        renderedAny = true;
+        const ocGrp = document.createElement("div");
+        ocGrp.className = "usage-group";
+        const ocHdr = document.createElement("div");
+        ocHdr.className = "usage-group-title";
+        ocHdr.textContent = "OpenCode";
+        ocGrp.appendChild(ocHdr);
+        if (opencodeInfo.version !== undefined && opencodeInfo.version !== null) {
+          appendUsageStatRow(ocGrp, "Version", String(opencodeInfo.version));
+        }
+        wrap.appendChild(ocGrp);
+      }
+
+      if (newSession) {
+        renderedAny = true;
+        const sGrp = document.createElement("div");
+        sGrp.className = "usage-group";
+        const sHdr = document.createElement("div");
+        sHdr.className = "usage-group-title";
+        sHdr.textContent = "This Session";
+        sGrp.appendChild(sHdr);
+        if (newSession.contextPct !== undefined && newSession.contextPct !== null) {
+          const pct = Math.max(0, Math.min(100, Math.round(Number(newSession.contextPct) || 0)));
+          const lvl = pct >= 85 ? "low" : pct >= 60 ? "mid" : "high";
+          const row = document.createElement("div");
+          row.className = "usage-bucket";
+          const top = document.createElement("div");
+          top.className = "usage-bucket-top";
+          const label = document.createElement("span");
+          label.textContent = "Context Window";
+          const val = document.createElement("span");
+          val.className = "usage-bucket-pct " + lvl;
+          val.textContent = `${pct}%`;
+          top.append(label, val);
+          const bar = document.createElement("div");
+          bar.className = "usage-bucket-bar";
+          const fill = document.createElement("div");
+          fill.className = "usage-bucket-fill " + lvl;
+          fill.style.width = `${pct}%`;
+          bar.appendChild(fill);
+          row.append(top, bar);
+          sGrp.appendChild(row);
+        }
+        if (newSession.cost !== undefined && newSession.cost !== null) {
+          appendUsageStatRow(sGrp, "Cost", formatUsageCost(newSession.cost));
+        }
+        appendUsageTokenRows(sGrp, newSession.tokens);
+        wrap.appendChild(sGrp);
+      }
+
+      if (stats7d) {
+        renderedAny = true;
+        const stGrp = document.createElement("div");
+        stGrp.className = "usage-group";
+        const stHdr = document.createElement("div");
+        stHdr.className = "usage-group-title";
+        stHdr.textContent = "Last 7 days";
+        stGrp.appendChild(stHdr);
+        appendUsageObjectRows(stGrp, stats7d, "");
+        wrap.appendChild(stGrp);
+      }
 
       const tierInfo = (data && data.tier && typeof data.tier === "object" ? data.tier : null) || state.accountTier;
       if (tierInfo && tierInfo.name) {
@@ -2668,7 +3707,7 @@
     const titles = {
       mcp: "MCP Servers",
       plugins: "Installed Plugins",
-      changelog: "Antigravity CLI Changelog",
+      changelog: "OpenCode Changelog",
     };
     const pre = document.createElement("pre");
     pre.className = "info-pre";
@@ -2732,7 +3771,7 @@
     const acpCmds = state.availableCommands.map((c) => ({
       name: c.name,
       description: c.description || "",
-      tag: "agy",
+      tag: "oc",
       instant: false,
     }));
     const merged = [...localSlashCommands, ...acpCmds, ...haQuickCommands];
@@ -3014,13 +4053,14 @@
     openTerminalView,
     renderHelpModal,
     runLocalSlashCommand,
-    startGoogleLogin,
+    openProvidersModal,
     formatResetTime,
     contextPercent,
     getSessionControls,
     setSessionModel,
     setSessionEffort,
     setSessionMode,
+    chooseModel,
     themes,
     onSelectUiTheme: setUiTheme,
     voice,

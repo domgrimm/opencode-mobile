@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-ADDON = ROOT / "antigravity-mobile"
+ADDON = ROOT / "opencode-mobile"
 APP_JS = ADDON / "app" / "static" / "app.js"
 STYLE_CSS = ADDON / "app" / "static" / "style.css"
 

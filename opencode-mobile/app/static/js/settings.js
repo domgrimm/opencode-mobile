@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Antigravity Mobile — Settings View & Default-Off Permission Presets
+   OpenCode Mobile — Settings View & Default-Off Permission Presets
    ========================================================================== */
 
 (() => {
@@ -100,13 +100,14 @@
     openTerminalView,
     renderHelpModal,
     runLocalSlashCommand,
-    startGoogleLogin,
+    openProvidersModal,
     formatResetTime,
     contextPercent,
     getSessionControls,
     setSessionModel,
     setSessionEffort,
     setSessionMode,
+    chooseModel,
     themes,
     onSelectUiTheme,
     voice,
@@ -516,10 +517,10 @@
           h(
             "div",
             { class: "set-notice" },
-            h("span", { text: "MCP configuration updated. Restart agy to connect." }),
-            btn("Restart agy", () => {
+            h("span", { text: "MCP configuration updated. Restart OpenCode to connect." }),
+            btn("Restart OpenCode", () => {
               state.settings.mcpChanged = false;
-              showToast("Restarting agy…");
+              showToast("Restarting OpenCode…");
               sendWS({ type: "restart_acp" });
               renderSettings();
             })
@@ -530,11 +531,11 @@
           h(
             "div",
             { class: "set-notice" },
-            h("span", { text: "Saved to settings.json. Restart agy to apply it to running chats." }),
-            btn("Restart agy", () => {
+            h("span", { text: "Saved. Restart OpenCode to apply it to running chats." }),
+            btn("Restart OpenCode", () => {
               state.settings.agyChanged = false;
               state.settings.mcpChanged = false;
-              showToast("Restarting agy…");
+              showToast("Restarting OpenCode…");
               sendWS({ type: "restart_acp" });
               renderSettings();
             })
@@ -582,12 +583,62 @@
     }
 
     function loadingNote() {
-      return state.settings.data ? null : setNote("Loading settings from agy…");
+      return state.settings.data ? null : setNote("Loading settings…");
+    }
+
+    function renderModelRestrictions() {
+      const restrictions =
+        sData().model_restrictions && typeof sData().model_restrictions === "object"
+          ? sData().model_restrictions
+          : {};
+      const rows = [];
+      Object.keys(restrictions).forEach((userId) => {
+        const info = restrictions[userId] || {};
+        const entries = Array.isArray(info.entries) ? info.entries : [];
+        const draftKey = "restrict-" + userId;
+        const save = () => {
+          const lines = takeDraft(draftKey, entries.join("\n"))
+            .split(/\r?\n/)
+            .map((x) => x.trim())
+            .filter(Boolean);
+          sendWS({ type: "settings_update", scope: "model_restrictions", patch: { [userId]: lines } });
+          if (state.settings.data) {
+            state.settings.data.model_restrictions = Object.assign({}, restrictions, {
+              [userId]: Object.assign({}, info, { entries: lines }),
+            });
+          }
+          renderSettings();
+        };
+        rows.push(
+          h(
+            "div",
+            { class: "set-form" },
+            fieldLabel(draftKey, info.name || userId, userId),
+            draftInput(draftKey, {
+              multiline: true,
+              initial: entries.join("\n"),
+              placeholder: "provider/model#high\nprovider/model",
+            }),
+            btn("Save", save)
+          )
+        );
+      });
+      if (!rows.length) rows.push(h("div", { class: "set-row set-empty", text: "No non-admin users configured." }));
+      return [
+        setHeader("Model and effort restrictions", "model_restrictions"),
+        setGroup(rows),
+        setNote("One entry per line: provider/model or provider/model#effort. A user with no entries gets the default model and effort only."),
+      ];
     }
 
     function usageSummary() {
       const u = state.settings.usage;
-      if (!u || !Array.isArray(u.groups)) return state.settings.usageLoading ? "Loading…" : "";
+      if (!u) return state.settings.usageLoading ? "Loading…" : "";
+      if (u.session && typeof u.session === "object") {
+        if (typeof u.session.contextPct === "number") return `ctx ${Math.round(u.session.contextPct)}%`;
+        if (u.session.cost !== undefined) return `$${Number(u.session.cost).toFixed(4)}`;
+      }
+      if (!Array.isArray(u.groups)) return state.settings.usageLoading ? "Loading…" : "";
       let lowest = null;
       u.groups.forEach((g) =>
         (g.buckets || []).forEach((b) => {
@@ -617,13 +668,13 @@
         "div",
         { class: "set-status" },
         h("span", { class: "conn-dot " + (state.acpConnected ? "online" : "offline"), "aria-hidden": "true" }),
-        h("span", { class: "set-status-text", text: `agy ${d.version || state.agentVersion || ""} · ${state.acpConnected ? "connected" : "not connected"}` }),
+        h("span", { class: "set-status-text", text: `OpenCode ${d.version || state.agentVersion || ""} · ${state.acpConnected ? "connected" : "not connected"}` }),
         readOnlyNonAdmin
           ? null
-          : btn("Restart agy", () => {
+          : btn("Restart OpenCode", () => {
               state.settings.agyChanged = false;
               state.settings.mcpChanged = false;
-              showToast("Restarting agy…");
+              showToast("Restarting OpenCode…");
               sendWS({ type: "restart_acp" });
             })
       );
@@ -636,7 +687,7 @@
       return [
         status,
         readOnlyNonAdmin
-          ? setNote("Signed in as a non-admin Home Assistant user. Add-on options, settings updates, Turbo mode, account login, and Terminal access require an administrator.")
+          ? setNote("Signed in as a non-admin Home Assistant user. Add-on options, settings updates, Turbo mode, provider connections, and Terminal access require an administrator.")
           : null,
         loadingNote(),
         setHeader("This chat", "session/set_config_option"),
@@ -649,7 +700,7 @@
 
         setHeader("Agent defaults", "settings.json"),
         setGroup(
-          linkRow("Default model", agy.model || "agy default", "session", "model"),
+          linkRow("Default model", agy.model || "OpenCode default", "session", "model"),
           toggleRow("Fast responses", "runningLightSpeed", agy.runningLightSpeed === "fast", (on) =>
             agyUpdate({ runningLightSpeed: on ? "fast" : "" }), { disabled: readOnlyNonAdmin }
           ),
@@ -667,7 +718,7 @@
           valueRow("Offer Turbo in the Mode menu", addon.allow_turbo_mode ? "On · HA config" : "Off · HA config", "allow_turbo_mode"),
           valueRow("Terminal sandbox", "Off · locked", "enableTerminalSandbox")
         ),
-        setNote("Home Assistant OS blocks the nested namespaces the sandbox needs, so the add-on keeps it off. Turbo mode is managed in Home Assistant: Settings → Apps → Antigravity Mobile → Configuration."),
+        setNote("Home Assistant OS blocks the nested namespaces the sandbox needs, so the add-on keeps it off. Turbo mode is managed in Home Assistant: Settings → Apps → OpenCode Mobile → Configuration."),
 
         setHeader("Integrations"),
         setGroup(
@@ -710,16 +761,17 @@
         ),
         setNote(
           readOnlyNonAdmin
-            ? "Add-on configuration is managed by a Home Assistant administrator in Settings → Apps → Antigravity Mobile → Configuration."
+            ? "Add-on configuration is managed by a Home Assistant administrator in Settings → Apps → OpenCode Mobile → Configuration."
             : addonLocked
             ? "Add-on options can only be changed when this runs as a Home Assistant add-on."
-            : "Per-user chats applies immediately as UI conversation separation (not container isolation); most other add-on options take effect after restart. Non-admin allowlist, Turbo mode, and Terminal tab are managed in Home Assistant: Settings → Apps → Antigravity Mobile → Configuration."
+            : "Per-user chats applies immediately as UI conversation separation (not container isolation); most other add-on options take effect after restart. Non-admin allowlist, Turbo mode, and Terminal tab are managed in Home Assistant: Settings → Apps → OpenCode Mobile → Configuration."
         ),
+
+        ...(readOnlyNonAdmin ? [] : renderModelRestrictions()),
 
         setHeader("Account & system"),
         setGroup(
-          linkRow("Google account", state.authRequired ? "Not signed in" : "Signed in", "account"),
-          linkRow("Gemini API key", addon.gemini_api_key_set ? "Set" : "Not set", "account", "gemini_api_key"),
+          linkRow("Providers", state.authRequired ? "Not connected" : "Connected", "account"),
           linkRow("Usage", usageSummary(), "account"),
           linkRow("CLI updates", addon.agy_auto_update === false ? "Manual" : "Automatic", "account", "agy_auto_update"),
           linkRow("Remote control", (d.remote || {}).active ? "On" : "Off", "account"),
@@ -753,8 +805,10 @@
     function renderSettingsSession() {
       const c = getSessionControls();
       const agy = sData().agy || {};
-      const models = (c.modelOpt && c.modelOpt.options) || [];
-      const efforts = (c.thinkOpt && c.thinkOpt.options) || [];
+      const models = c.modelChoices || [];
+      const efforts = c.effortOptions || [];
+      const currentModelId = c.currentModelId || "";
+      const currentEffort = c.currentEffort || "";
       const modeRows = c.modeOptions.map((m) =>
         radioRow(m.name, m.description || MODE_DESCRIPTIONS[m.value] || "", m.value, m.value === c.effectiveMode, () => setSessionMode(m.value))
       );
@@ -764,7 +818,7 @@
             "Turbo",
             state.isAdmin === false
               ? "Turbo mode is restricted to Home Assistant administrators."
-              : "Skips every permission prompt. Enable allow_turbo_mode in Home Assistant: Settings → Apps → Antigravity Mobile → Configuration.",
+              : "Skips every permission prompt. Enable allow_turbo_mode in Home Assistant: Settings → Apps → OpenCode Mobile → Configuration.",
             "turbo",
             false,
             null,
@@ -779,15 +833,21 @@
       const isDefault = Boolean(agy.model && defaultLabel && agy.model.toLowerCase() === defaultLabel.toLowerCase());
 
       return [
-        !state.acpConnected && !models.length ? setNote("These load once agy is connected.") : null,
+        !state.acpConnected && !models.length ? setNote("These load once OpenCode is connected.") : null,
         setHeader("Model", "model"),
         models.length
-          ? setGroup(models.map((m) => radioRow(m.name, "", m.value, m.value === c.modelOpt.currentValue, () => setSessionModel(m.value))))
-          : setGroup(h("div", { class: "set-row set-empty", text: "No models reported by agy yet." })),
+          ? setGroup(
+              models.map((m) =>
+                radioRow(m.name, m.providerName || "", "", m.id === currentModelId, () =>
+                  chooseModel ? chooseModel(m.id) : setSessionModel(m.id)
+                )
+              )
+            )
+          : setGroup(h("div", { class: "set-row set-empty", text: "No models reported by OpenCode yet." })),
 
         setHeader("Effort", "thought_level"),
         efforts.length
-          ? segmented("Effort", efforts.map((o) => ({ value: o.value, name: o.name })), c.thinkOpt.currentValue, setSessionEffort)
+          ? segmented("Effort", efforts, currentEffort, setSessionEffort)
           : setGroup(h("div", { class: "set-row set-empty", text: "This model has no effort levels." })),
         setNote("Higher effort thinks longer and uses more quota."),
 
@@ -805,7 +865,7 @@
           }),
           agy.model ? btn("Reset default", () => agyUpdate({ model: "" })) : null
         ),
-        setNote(`Applies to new chats automatically (saved to settings.json). Current default: ${agy.model || "agy default"}.`),
+        setNote(`Applies to new chats automatically. Current default: ${agy.model || "OpenCode default"}.`),
       ];
     }
 
@@ -827,7 +887,7 @@
           iconBtn(`Remove rule ${rule}`, () => agyUpdate({ permissionsAllow: rules.filter((r) => r !== rule) }))
         );
       });
-      if (!rules.length) ruleRows.push(h("div", { class: "set-row set-empty", text: "No allow rules. agy asks before every tool call." }));
+      if (!rules.length) ruleRows.push(h("div", { class: "set-row set-empty", text: "No allow rules. OpenCode asks before every tool call." }));
       if (rules.length > 12) {
         ruleRows.push(
           h("button", {
@@ -895,7 +955,7 @@
           h("div", { class: "set-inline" }, typeSelect, draftInput("rule-pattern", { placeholder: "ha core check", onEnter: addRule })),
           btn("Add rule", addRule)
         ),
-        setNote("Rules let agy run matching tools without asking. Use * as a wildcard."),
+        setNote("Rules let OpenCode run matching tools without asking. Use * as a wildcard."),
 
         setHeader("Workspace"),
         setGroup(
@@ -924,7 +984,7 @@
           valueRow("Offer Turbo in the Mode menu", addon.allow_turbo_mode ? "On · HA config" : "Off · HA config", "allow_turbo_mode"),
           valueRow("Terminal sandbox", "Off · locked", "enableTerminalSandbox")
         ),
-        setNote("Turbo runs agy with --dangerously-skip-permissions: edits, commands and MCP calls all run without a prompt. Change allow_turbo_mode in Home Assistant: Settings → Apps → Antigravity Mobile → Configuration."),
+        setNote("Turbo runs OpenCode with --dangerously-skip-permissions: edits, commands and MCP calls all run without a prompt. Change allow_turbo_mode in Home Assistant: Settings → Apps → OpenCode Mobile → Configuration."),
       ];
     }
 
@@ -986,7 +1046,7 @@
         setGroup(
           linkRow("Manage Home Assistant apps", appsOn ? `${appsOn} on · ${apps.length} installed` : `${apps.length} installed`, "apps")
         ),
-        setHeader("MCP servers", "agy mcp"),
+        setHeader("MCP servers", "opencode mcp"),
         setGroup(mcpRows),
         errors.mcp ? setNote(errors.mcp, "error") : null,
         h(
@@ -1003,14 +1063,14 @@
         ),
         setNote("The home-assistant server is added at start-up while “Connect Home Assistant MCP” is on."),
 
-        setHeader("Plugins", "agy plugin"),
+        setHeader("Plugins", "opencode plugin"),
         setGroup(pluginRows),
         errors.plugins ? setNote(errors.plugins, "error") : null,
         h(
           "div",
           { class: "set-form" },
           fieldLabel("plugin-path", "Install from a folder"),
-          h("div", { class: "set-inline" }, draftInput("plugin-path", { placeholder: "/share/agy-plugins/my-plugin", onEnter: installPlugin }), btn("Install", installPlugin, { busy: isBusy("plugin_install") }))
+          h("div", { class: "set-inline" }, draftInput("plugin-path", { placeholder: "/share/opencode-plugins/my-plugin", onEnter: installPlugin }), btn("Install", installPlugin, { busy: isBusy("plugin_install") }))
         ),
 
         setHeader("Skills", "~/.gemini/config/skills"),
@@ -1145,16 +1205,21 @@
           });
         });
       }
+      if (!usageRows.length && usage && usage.session && typeof usage.session === "object") {
+        const parts = [];
+        if (usage.opencode && usage.opencode.version) parts.push(`OpenCode ${usage.opencode.version}`);
+        if (typeof usage.session.contextPct === "number") parts.push(`Context ${Math.round(usage.session.contextPct)}%`);
+        if (usage.session.cost !== undefined) parts.push(`Cost $${Number(usage.session.cost).toFixed(4)}`);
+        usageRows.push(
+          h("div", { class: "set-row set-empty", text: parts.length ? parts.join(" · ") : "No usage data yet." })
+        );
+      }
       if (!usageRows.length) {
         usageRows.push(
           h("div", { class: "set-row set-empty", text: state.settings.usageLoading ? "Loading usage…" : usage && (usage.description || usage.text) ? (usage.description || usage.text) : "Usage not loaded." })
         );
       }
 
-      const saveKey = () => {
-        const v = takeDraft("api-key");
-        if (v) addonUpdate({ gemini_api_key: v });
-      };
       const notifyDevices = notifyDevicesFor(d);
       const selectedNotify = new Set(configuredNotifyServices(addon));
       const toggleNotifyDevice = (service, on) => {
@@ -1176,8 +1241,8 @@
         toggleNotifyDevice(service, true);
       };
       const saveNotifyTitle = () => {
-        const title = takeDraft("notify-title", addon.notify_title || "Antigravity").slice(0, 100);
-        addonUpdate({ notify_title: title || "Antigravity" });
+        const title = takeDraft("notify-title", addon.notify_title || "OpenCode").slice(0, 100);
+        addonUpdate({ notify_title: title || "OpenCode" });
       };
       const notifyDeviceRows = notifyDevices.length
         ? notifyDevices.map((device) =>
@@ -1206,15 +1271,13 @@
 
       return [
         loadingNote(),
-        setHeader("Account"),
+        setHeader("Providers"),
         setGroup(
           h(
             "div",
             { class: "set-row" },
-            labelBlock("Google account", null, state.authRequired ? "Not signed in" : "Signed in"),
-            state.authRequired
-              ? btn("Sign in with Google", startGoogleLogin, { cls: "primary" })
-              : confirmBtn("logout", "Sign out", () => settingsAction("logout"), { cls: "compact", busy: isBusy("logout") })
+            labelBlock("Providers", null, state.authRequired ? "Not connected" : "Connect API-key and sign-in providers to use their models."),
+            btn("Connect provider", openProvidersModal, { cls: "primary" })
           ),
           tier && tier.name
             ? h(
@@ -1225,33 +1288,20 @@
                   ? h("a", { class: "text-btn", href: tierUpgrade, target: "_blank", rel: "noopener noreferrer", text: "Manage ↗" })
                   : null
               )
-            : null,
-          h(
-            "div",
-            { class: "set-row set-field" },
-            fieldLabel("api-key", "Gemini API key", "gemini_api_key"),
-            h(
-              "div",
-              { class: "set-inline" },
-              draftInput("api-key", { type: "password", placeholder: addon.gemini_api_key_set ? "Set · enter a new key to replace" : "Not set", disabled: !addon.available, onEnter: saveKey }),
-              btn("Save", saveKey, { disabled: !addon.available }),
-              addon.gemini_api_key_set ? confirmBtn("clear-key", "Clear", () => addonUpdate({ gemini_api_key: "" }), { cls: "compact", disabled: !addon.available }) : null
-            )
-          )
+            : null
         ),
-        setNote("Leave the key empty to use your Google sign-in."),
 
         h("div", { class: "set-h" }, h("h2", { text: "Usage" }), h("button", { type: "button", class: "text-btn", text: "Refresh", onclick: () => { requestSettingsUsage(); renderSettings(); } })),
         setGroup(usageRows),
 
-        setHeader("Antigravity CLI", "agy update"),
+        setHeader("OpenCode CLI", "opencode update"),
         setGroup(
           h("div", { class: "set-row" }, labelBlock("Version", null, d.version ? d.version : errors.version || "Unknown"), btn("Update now", () => settingsAction("cli_update"), { busy: isBusy("cli_update") })),
           toggleRow("Update on add-on start", "agy_auto_update", addon.agy_auto_update !== false, (on) => addonUpdate({ agy_auto_update: on }), { disabled: !addon.available }),
           h("button", { type: "button", class: "set-row set-link", onclick: () => runLocalSlashCommand("changelog") }, labelBlock("Release notes"), h("span", { class: "set-chevron", html: CHEVRON }))
         ),
 
-        setHeader("Remote control", "agy remote-control"),
+        setHeader("Remote control"),
         setGroup(
           h(
             "div",
@@ -1260,8 +1310,8 @@
               "Status",
               null,
               remote.active
-                ? `On${remote.instance ? " · " + remote.instance : ""}. Reach this agy from Antigravity on the web or your phone.`
-                : errors.remote || "Off. Start it to reach this agy from Antigravity on the web or your phone."
+                ? `On${remote.instance ? " · " + remote.instance : ""}. Reach OpenCode from the web UI or your phone.`
+                : errors.remote || "Off. Start it to reach OpenCode from the web UI or your phone."
             ),
             remote.active
               ? btn("Stop", () => settingsAction("remote_stop"), { busy: isBusy("remote_stop") })
@@ -1269,7 +1319,7 @@
           )
         ),
 
-        setHeader("Saved conversations", "agy conversations"),
+        setHeader("Saved conversations"),
         setGroup(
           valueRow("Stored", conv.count ? `${conv.count} · ${conv.size}` : "None"),
           h("div", { class: "set-row" }, labelBlock("Compact idle", null, "Shrinks old ones; originals kept as backups."), btn("Compact", () => settingsAction("conversations_compact"), { busy: isBusy("conversations_compact") })),
@@ -1321,8 +1371,8 @@
               "div",
               { class: "set-inline" },
               draftInput("notify-title", {
-                initial: addon.notify_title || "Antigravity",
-                placeholder: "Antigravity",
+                initial: addon.notify_title || "OpenCode",
+                placeholder: "OpenCode",
                 disabled: !addon.available,
                 onEnter: saveNotifyTitle,
               }),
@@ -1441,13 +1491,13 @@
         h(
           "div",
           { class: "set-actions" },
-          btn("Restart agy", () => {
-            showToast("Restarting agy…");
+          btn("Restart OpenCode", () => {
+            showToast("Restarting OpenCode…");
             sendWS({ type: "restart_acp" });
           }, { cls: "danger" }),
           addon.available ? confirmBtn("addon-restart", "Restart add-on", () => settingsAction("addon_restart"), { busy: isBusy("addon_restart") }) : null
         ),
-        setNote("Restarting agy stops the running turn and reloads settings.json."),
+        setNote("Restarting OpenCode stops the running turn and reloads its configuration."),
       ];
     }
 

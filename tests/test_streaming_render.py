@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-APP_JS = ROOT / "antigravity-mobile" / "app" / "static" / "app.js"
+APP_JS = ROOT / "opencode-mobile" / "app" / "static" / "app.js"
 
 
 class StreamingRenderTests(unittest.TestCase):

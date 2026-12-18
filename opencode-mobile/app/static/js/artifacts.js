@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Antigravity Mobile — Conversation Artifacts Viewer (/artifact)
+   OpenCode Mobile — Session Files Viewer (/files)
    ========================================================================== */
 
 (() => {
@@ -115,8 +115,8 @@
 
     function openList(sessionId) {
       openInfoModal(
-        "Conversation Artifacts",
-        `<p class="modal-muted">Loading artifacts…</p>`,
+        "Session files",
+        `<p class="modal-muted">Loading session files…</p>`,
         { refreshCmd: "artifact" }
       );
       sendWS({ type: "list_artifacts", sessionId: sessionId || getSessionId() || "" });
@@ -140,9 +140,9 @@
       if (!items.length) {
         const empty = document.createElement("p");
         empty.className = "modal-muted";
-        empty.textContent = "No artifacts have been produced in this conversation yet.";
+        empty.textContent = "No session files have been changed in this conversation yet.";
         wrap.appendChild(empty);
-        openInfoModal("Conversation Artifacts", wrap, { refreshCmd: "artifact" });
+        openInfoModal("Session files", wrap, { refreshCmd: "artifact" });
         return;
       }
 
@@ -221,7 +221,7 @@
         wrap.appendChild(rowWrap);
       });
 
-      openInfoModal(`Artifacts (${items.length})`, wrap, { refreshCmd: "artifact" });
+      openInfoModal(`Session files (${items.length})`, wrap, { refreshCmd: "artifact" });
     }
 
     function renderContent(art) {
@@ -234,7 +234,7 @@
       const backBtn = document.createElement("button");
       backBtn.type = "button";
       backBtn.className = "secondary-btn compact";
-      backBtn.textContent = "← All artifacts";
+      backBtn.textContent = "← All files";
       backBtn.addEventListener("click", () => openList(art.sessionId));
       bar.appendChild(backBtn);
 
@@ -295,7 +295,7 @@
         copyRaw.addEventListener("click", async () => {
           try {
             await navigator.clipboard.writeText(art.content);
-            showToast("Copied artifact text");
+            showToast("Copied file text");
           } catch {
             showToast("Copy unavailable");
           }
@@ -332,14 +332,14 @@
       if (art.truncated) {
         const note = document.createElement("div");
         note.className = "artifact-truncated-note";
-        note.textContent = "Large artifact truncated to 256 KB for mobile preview — use Download for the full file.";
+        note.textContent = "Large file truncated to 256 KB for mobile preview — use Download for the full file.";
         wrap.appendChild(note);
       }
 
       if (art.kind === "image") {
         const img = document.createElement("img");
         img.className = "artifact-image";
-        img.alt = fileLabel || "Artifact image";
+        img.alt = fileLabel || "File image";
         img.src = artifactUrl(art.sessionId, art.name);
         wrap.appendChild(img);
       } else if (art.kind === "markdown") {
@@ -380,7 +380,7 @@
         wrap.appendChild(pre);
       }
 
-      openInfoModal(fileLabel || "Artifact", wrap, { refreshCmd: null });
+      openInfoModal(fileLabel || "Session file", wrap, { refreshCmd: null });
     }
 
     return {

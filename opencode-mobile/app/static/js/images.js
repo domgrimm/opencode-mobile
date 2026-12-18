@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Antigravity Mobile — Image Attachment Shrinking
+   OpenCode Mobile — Image Attachment Shrinking
    Resizes photos on the device so uploads stay small and fit through Ingress.
    ========================================================================== */
 

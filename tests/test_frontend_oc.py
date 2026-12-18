@@ -1,0 +1,234 @@
+"""String-level contract checks for the OpenCode front-end swap.
+
+These tests read the static front-end source (no live server, no browser) and
+assert the protocol names, element ids and visible labels the bridge relies on.
+"""
+
+from __future__ import annotations
+
+import re
+import subprocess
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+STATIC = ROOT / "opencode-mobile" / "app" / "static"
+INDEX = STATIC / "index.html"
+APP_JS = STATIC / "app.js"
+SETTINGS_JS = STATIC / "js" / "settings.js"
+ARTIFACTS_JS = STATIC / "js" / "artifacts.js"
+THEMES_JS = STATIC / "js" / "themes.js"
+STYLE_CSS = STATIC / "style.css"
+
+
+def read(path: Path) -> str:
+    return path.read_text(encoding="utf-8")
+
+
+class BrandingTests(unittest.TestCase):
+    def test_visible_branding_is_opencode(self) -> None:
+        html = read(INDEX)
+        app = read(APP_JS)
+        settings = read(SETTINGS_JS)
+        for needle in (
+            "<title>OpenCode — Home Assistant</title>",
+            '<div class="brand-title">OpenCode</div>',
+            "<h2>OpenCode for Home Assistant</h2>",
+            'placeholder="Message OpenCode…"',
+        ):
+            self.assertIn(needle, html)
+        self.assertIn('"Message OpenCode…"', app)
+        self.assertIn('`OpenCode ${state.agentVersion} · Home Assistant`', app)
+        for source in (html, app, settings, read(ARTIFACTS_JS)):
+            self.assertNotIn("Antigravity", source)
+        # Users keep their stored preferences: localStorage key names stay.
+        self.assertIn("agy_theme", read(THEMES_JS))
+        self.assertIn("agy_ui_theme", read(THEMES_JS))
+
+
+class ProvidersModalTests(unittest.TestCase):
+    def test_provider_flow_commands_events_and_ids(self) -> None:
+        html = read(INDEX)
+        app = read(APP_JS)
+
+        for elem_id in (
+            "login-modal",
+            "btn-close-login",
+            "login-providers",
+            "login-provider-search",
+            "login-provider-list",
+            "login-loading",
+            "login-body",
+            "login-open-link",
+            "btn-copy-login-url",
+            "btn-new-login-url",
+            "login-url-raw",
+            "login-code-input",
+            "btn-submit-login-code",
+            "login-error",
+        ):
+            self.assertIn(f'id="{elem_id}"', html)
+        self.assertIn("Connect provider", html)
+        self.assertIn("btn-open-providers", html)
+        self.assertIn("Providers", html)
+        self.assertIn('id="btn-open-providers" class="drawer-footer-row hidden"', html)
+
+        self.assertIn('{ type: "providers_list" }', app)
+        self.assertIn('case "providers_list":', app)
+        self.assertIn("state.login.providers = Array.isArray(msg.providers)", app)
+        self.assertIn('badge.textContent = "Connected"', app)
+        self.assertIn(
+            "sendWS({ type: \"start_login\", providerId: provider.id || \"\", methodId: providerMethodId(method) })",
+            app,
+        )
+        self.assertIn('{ type: "submit_login_code", attemptId: state.login.attemptId, code }', app)
+        self.assertIn('{ type: "cancel_login", attemptId: state.login.attemptId }', app)
+        self.assertIn('{ type: "sync" }', app)
+        self.assertIn('"No providers available. Open the Terminal tab and run opencode auth login."', app)
+        self.assertIn('case "login_update":', app)
+        for state_name in ("success", "error", "link", "wait_code"):
+            self.assertIn(f'"{state_name}"', app)
+        self.assertIn('els.loginModal.classList.add("hidden");', app)
+        self.assertIn('showToast("Connected")', app)
+        self.assertIn('els.loginError.textContent = state.login.error;', app)
+        self.assertIn('opencode auth login', html)
+        # Admin-only drawer gating from the snapshot.
+        self.assertIn('els.btnOpenProviders.classList.toggle("hidden", !state.isAdmin)', app)
+
+    def test_key_and_oauth_methods_share_the_modal_fields(self) -> None:
+        app = read(APP_JS)
+        self.assertIn('const isKey = state.login.methodType === "key";', app)
+        self.assertIn("els.loginStepPasteLabel.textContent = \"Enter API key\";", app)
+        self.assertIn("els.loginCodeInput.type = \"password\";", app)
+        self.assertIn('els.loginStepPasteLabel.textContent = "2. Paste redirect URL or code";', app)
+        self.assertIn('els.loginOpenLink.href = state.login.url;', app)
+
+
+class SessionFilesTests(unittest.TestCase):
+    def test_files_labels_and_slash_command(self) -> None:
+        artifacts = read(ARTIFACTS_JS)
+        app = read(APP_JS)
+        self.assertIn('openInfoModal("Session files"', artifacts)
+        self.assertIn('openInfoModal(`Session files (${items.length})`', artifacts)
+        self.assertIn("No session files have been changed in this conversation yet.", artifacts)
+        self.assertIn('backBtn.textContent = "← All files";', artifacts)
+        self.assertIn('{ name: "files", description: "View session files changed in this conversation"', app)
+        self.assertNotIn('{ name: "artifact"', app)
+        self.assertIn('runLocalSlashCommand("files", rest)', app)
+        # Wire protocol names stay unchanged.
+        self.assertIn('{ type: "list_artifacts"', artifacts)
+        self.assertIn('{ type: "get_artifact"', artifacts)
+        self.assertIn('case "artifacts_list":', app)
+        self.assertIn('case "artifact_content":', app)
+
+
+class UsageModalTests(unittest.TestCase):
+    def test_usage_new_cards_render_when_present(self) -> None:
+        app = read(APP_JS)
+        self.assertIn("data.opencode", app)
+        self.assertIn("data.stats && data.stats.last7d", app)
+        self.assertIn("rawSession.tokens || rawSession.cost !== undefined || rawSession.contextPct !== undefined", app)
+        self.assertIn('ocHdr.textContent = "OpenCode";', app)
+        self.assertIn('sHdr.textContent = "This Session";', app)
+        self.assertIn('stHdr.textContent = "Last 7 days";', app)
+        self.assertIn("appendUsageTokenRows(sGrp, newSession.tokens);", app)
+        self.assertIn('appendUsageStatRow(sGrp, "Cost", formatUsageCost(newSession.cost));', app)
+        self.assertIn("appendUsageObjectRows(stGrp, stats7d, \"\")", app)
+
+
+class ModelAndModePickerTests(unittest.TestCase):
+    def test_models_allowed_models_and_modes_from_state_sync(self) -> None:
+        app = read(APP_JS)
+        self.assertIn("state.models = Array.isArray(s.models) ? s.models : [];", app)
+        self.assertIn("state.allowedModels = Array.isArray(s.allowedModels) ? s.allowedModels : null;", app)
+        self.assertIn("state.modes = normalizeModeEntries(s.modes);", app)
+        self.assertIn("function normalizeModeEntries(raw)", app)
+        self.assertIn("function normalizeAllowedModels()", app)
+        self.assertIn("function getModelChoices()", app)
+        self.assertIn("providerName", app)
+        self.assertIn('const hash = s.indexOf("#");', app)
+        self.assertIn("function chooseModelVariant(modelId, variant)", app)
+        self.assertIn('showToast("That model or effort is not allowed for your account");', app)
+        self.assertIn("els.pillModel.addEventListener(\"click\", () => openModelPicker());", app)
+        self.assertIn('openInfoModal("Choose model", wrap);', app)
+        self.assertIn('"meta-pill effort-chip"', app)
+        self.assertIn("m.variants.forEach((v) => {", app)
+        # Mode pill values come from state.modes entries and show their name.
+        self.assertIn("const modeEntries = getModeEntries()", app)
+        self.assertIn("value: m.id, name: m.name || m.id, description: m.description || \"\"", app)
+        self.assertIn("els.pillMode.textContent = c.isTurboActive", app)
+
+
+class TimelineCardsTests(unittest.TestCase):
+    def test_changed_files_and_undo_commands_events(self) -> None:
+        app = read(APP_JS)
+        self.assertIn('sendWS({ type: "session_diff", sessionId: state.sessionId, messageId })', app)
+        self.assertIn('case "session_diff_result":', app)
+        self.assertIn('sendWS({ type: "revert_turn", sessionId: state.sessionId, messageId: item.messageId })', app)
+        self.assertIn('case "revert_staged":', app)
+        self.assertIn('case "revert_committed":', app)
+        self.assertIn('case "revert_cleared":', app)
+        self.assertIn("Changed files", app)
+        self.assertIn("`Changed files (${files.length})`", app)
+        self.assertIn('undoBtn.textContent = state.confirmUndoMessageId === item.messageId ? "Tap again to undo" : "Undo";', app)
+        self.assertIn("function renderTurnFilesCard(item)", app)
+        self.assertIn("function renderCompactionCard(item)", app)
+        self.assertIn("function renderRetryCard(item)", app)
+        self.assertIn('item.type === "compaction"', app)
+        self.assertIn('item.type === "retry"', app)
+        self.assertIn('upsertSystemTimelineItem(k, act);', app)
+        self.assertIn("function upsertSystemTimelineItem(type, info)", app)
+        self.assertIn("renderCompactionCard(item)", app)
+        self.assertIn("renderRetryCard(item)", app)
+
+    def test_edit_write_patch_inline_diff_and_todo_plan(self) -> None:
+        app = read(APP_JS)
+        self.assertIn("/^(edit|write|patch)$/i.test(String(tc.name || \"\")) ? tc.diff : \"\"", app)
+        self.assertIn("function appendPatchLines(container, patch, maxLines = 400)", app)
+        self.assertIn("diffStatsLabel(inlineDiff)", app)
+        self.assertIn("toolFilePath(tc)", app)
+        self.assertIn("/^(todowrite|todo)$/i.test(String(tc.name || \"\"))", app)
+        self.assertIn("function parseTodoEntries(tc)", app)
+        self.assertIn("upsertPlan(todos);", app)
+
+
+class SettingsRestrictionsTests(unittest.TestCase):
+    def test_model_restrictions_section_and_save_command(self) -> None:
+        settings = read(SETTINGS_JS)
+        self.assertIn("function renderModelRestrictions()", settings)
+        self.assertIn('setHeader("Model and effort restrictions", "model_restrictions")', settings)
+        self.assertIn('sendWS({ type: "settings_update", scope: "model_restrictions", patch: { [userId]: lines } });', settings)
+        self.assertIn("A user with no entries gets the default model and effort only.", settings)
+        self.assertIn("sData().model_restrictions", settings)
+        self.assertIn("...(readOnlyNonAdmin ? [] : renderModelRestrictions())", settings)
+
+
+class DesktopUiTests(unittest.TestCase):
+    def test_desktop_ui_button_opens_relative_desktop_with_copy_fallback(self) -> None:
+        html = read(INDEX)
+        app = read(APP_JS)
+        self.assertIn('id="btn-open-desktop" class="drawer-footer-row hidden"', html)
+        self.assertIn('<span class="drawer-footer-label">Desktop UI</span>', html)
+        self.assertIn('els.btnOpenDesktop.classList.toggle("hidden", !state.isAdmin)', app)
+        self.assertIn(
+            'const win = window.open(new URL("./desktop/", location.href).href, "_blank", "noopener");',
+            app,
+        )
+        self.assertIn('if (win) return;', app)
+        self.assertIn('showToast("Pop-ups are blocked");', app)
+        self.assertIn('label: "Copy link",', app)
+        self.assertIn('copyTextFallback(new URL("./desktop/", location.href).href)', app)
+        self.assertIn('els.btnOpenDesktop.addEventListener("click", openDesktopUI);', app)
+
+
+class StaticSyntaxTests(unittest.TestCase):
+    def test_all_static_js_passes_node_syntax_check(self) -> None:
+        files = sorted(STATIC.rglob("*.js"))
+        self.assertTrue(files)
+        for path in files:
+            with self.subTest(path=str(path.relative_to(ROOT))):
+                subprocess.run(["node", "--check", str(path)], check=True, timeout=20)
+
+
+if __name__ == "__main__":
+    unittest.main()

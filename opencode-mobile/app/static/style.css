@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Antigravity Mobile for Home Assistant — Core Layout, Chat & Components
+   OpenCode Mobile for Home Assistant — Core Layout, Chat & Components
    (Theme tokens live in ./css/themes.css; Settings view in ./css/settings.css)
    ========================================================================== */
 
@@ -3268,4 +3268,103 @@ a.primary-btn {
   border-radius: var(--card-radius);
   border: 1px solid var(--border);
   background: var(--code-bg);
+}
+
+/* ==========================================================================
+   OpenCode additions: Connect provider, model picker, turn files
+   ========================================================================== */
+
+.provider-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 46dvh;
+  overflow-y: auto;
+}
+
+.provider-row {
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  border-radius: var(--card-radius);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.provider-row-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.provider-name {
+  font-weight: 600;
+  font-size: 14px;
+}
+
+.provider-badge {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--success);
+  background: rgba(34, 197, 94, 0.14);
+  border-radius: 999px;
+  padding: 2px 8px;
+  flex-shrink: 0;
+}
+
+.provider-methods {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.provider-back {
+  align-self: flex-start;
+}
+
+.model-choice {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.model-choice-btn {
+  width: 100%;
+  text-align: left;
+}
+
+.model-choice-btn.active,
+.effort-chip.active {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.effort-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.msg-fork-btn.danger {
+  color: var(--danger);
+}
+
+.turn-files-card .tool-body {
+  gap: 10px;
+}
+
+.turn-files-card .diff-view {
+  max-height: 260px;
+  overflow: auto;
+}
+
+.diff-line.meta {
+  color: var(--text-muted);
+  background: var(--surface-2);
+}
+
+.tool-body .inline-diff {
+  background: var(--surface-2);
 }
