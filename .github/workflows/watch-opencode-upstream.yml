@@ -1,0 +1,136 @@
+name: Watch OpenCode Upstream Releases
+
+on:
+  schedule:
+    # Daily at 08:00 UTC (GitHub Actions runs schedules from the default branch)
+    - cron: "0 8 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: watch-opencode-upstream-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check-upstream:
+    name: Check latest OpenCode release and bump Dockerfile
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Compare latest OpenCode version with Dockerfile pin
+        id: check
+        run: |
+          python3 - <<'PY'
+          import json, os, re, urllib.request
+          from pathlib import Path
+
+          req = urllib.request.Request(
+              "https://opencode.ai/update/api/latest",
+              headers={"User-Agent": "opencode-mobile-addon-watcher/1.0"},
+          )
+          with urllib.request.urlopen(req, timeout=20) as resp:
+              data = json.loads(resp.read().decode("utf-8"))
+
+          versions = sorted({
+              str(a.get("version") or "").strip()
+              for a in data.get("artifacts", [])
+              if a.get("distribution") == "opencode" and a.get("name") == "cli"
+          })
+          if len(versions) != 1:
+              raise SystemExit(f"Unexpected OpenCode CLI versions in upstream manifest: {versions!r}")
+          latest = versions[0]
+          if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?", latest):
+              raise SystemExit(f"Unexpected upstream version format: {latest!r}")
+
+          dockerfile = Path("opencode-mobile/Dockerfile")
+          text = dockerfile.read_text(encoding="utf-8")
+          m = re.search(r"^ARG\s+OPENCODE_VERSION=(\S+)$", text, re.M)
+          if not m:
+              raise SystemExit("OPENCODE_VERSION build argument not found in Dockerfile")
+          current = m.group(1)
+
+          changed = latest != current
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"current={current}\n")
+              out.write(f"latest={latest}\n")
+              out.write(f"changed={'true' if changed else 'false'}\n")
+          print(f"Pinned: {current} | Latest: {latest} | Update needed: {changed}")
+          PY
+
+      - name: Bump Dockerfile and open pull request
+        if: steps.check.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CURRENT_VERSION: ${{ steps.check.outputs.current }}
+          LATEST_VERSION: ${{ steps.check.outputs.latest }}
+        run: |
+          set -euo pipefail
+          BRANCH="chore/opencode-${LATEST_VERSION}"
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "${BRANCH}"
+          python3 - <<'PY'
+          import os, re
+          from pathlib import Path
+          path = Path("opencode-mobile/Dockerfile")
+          text = path.read_text(encoding="utf-8")
+          latest = os.environ["LATEST_VERSION"]
+          new_text, count = re.subn(
+              r"^ARG\s+OPENCODE_VERSION=\S+$",
+              f"ARG OPENCODE_VERSION={latest}",
+              text,
+              count=1,
+              flags=re.M,
+          )
+          if count != 1:
+              raise SystemExit("Failed to update OPENCODE_VERSION in Dockerfile")
+          path.write_text(new_text, encoding="utf-8")
+          PY
+          git add opencode-mobile/Dockerfile
+          git commit -m "chore: bump OpenCode to ${LATEST_VERSION}"
+          git push --force origin "${BRANCH}"
+
+          gh label create "opencode-upstream" \
+            --color "1D76DB" \
+            --description "Automated updates for the pinned OpenCode version" \
+            --force
+          BODY=$(cat <<EOF
+          Automated update from the scheduled OpenCode upstream check.
+
+          - Previous pin: \`${CURRENT_VERSION}\`
+          - New pin: \`${LATEST_VERSION}\`
+
+          Please review the OpenCode changelog and let CI build and test the image before merging.
+          EOF
+          )
+          EXISTING=$(gh pr list --head "${BRANCH}" --state open --json number --jq 'length')
+          if [ "${EXISTING}" != "0" ]; then
+            gh pr edit "${BRANCH}" --body "${BODY}" || true
+            echo "Pull request for ${BRANCH} already open; updated body."
+          else
+            gh pr create \
+              --base "${GITHUB_REF_NAME}" \
+              --head "${BRANCH}" \
+              --title "chore: bump OpenCode to ${LATEST_VERSION}" \
+              --label "opencode-upstream" \
+              --body "${BODY}"
+          fi
+
+      - name: Summary when up to date
+        if: steps.check.outputs.changed != 'true'
+        env:
+          CURRENT_VERSION: ${{ steps.check.outputs.current }}
+          LATEST_VERSION: ${{ steps.check.outputs.latest }}
+        run: |
+          echo "OpenCode is still pinned at \`${CURRENT_VERSION}\` (latest upstream: \`${LATEST_VERSION}\`). No action needed." >> "$GITHUB_STEP_SUMMARY"

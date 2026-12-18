@@ -1,58 +1,43 @@
 configuration:
-  agy_auto_update:
-    name: Auto-update Antigravity CLI
-    description: Check for Antigravity CLI (`agy`) updates in the background on add-on start.
+  opencode_auto_update:
+    name: Auto-update OpenCode
+    description: Check for OpenCode updates in the background on add-on start (planned).
   working_directory:
     name: Working Directory
-    description: Default directory opened by the Antigravity agent (normally `/homeassistant`).
+    description: Default directory opened by the agent (normally `/homeassistant`).
   execution_mode:
     name: Default Execution Mode
-    description: Initial approval mode for new chats (`default`, `accept-edits`, `auto`, `turbo` if opt-in is enabled below, or `plan`).
-  allow_turbo_mode:
-    name: Allow Turbo Mode (Auto-Approve)
-    description: Opt-in toggle that enables `⚡ Turbo` (`--dangerously-skip-permissions`) in the chat Mode menu and config. When disabled (default), all commands and edits follow standard approval prompts.
+    description: Initial approval mode for new chats (`default`, `accept-edits`, `plan`, or `auto` when Allow Full Auto is enabled).
+  allow_full_auto:
+    name: Allow Full Auto Mode
+    description: Opt-in toggle that enables the Auto mode (no approval prompts) in the Mode selector and generated config. When disabled (default), commands and edits ask for approval.
   enable_safety_hooks:
     name: Enable HA Safety & Validation Hooks
-    description: Automatically back up YAML files before edits and run syntax checks afterward.
+    description: Enables the Home Assistant harness plugin that backs up YAML before edits and validates YAML after edits (planned).
   auto_backup_before_edit:
     name: Auto-Backup YAML Before Edit
-    description: Save timestamped copies of edited YAML files to `/data/backups/`. Copies older than 14 days are removed automatically.
-  enable_ha_mcp:
+    description: Save timestamped copies of edited YAML files under `/data/backups/` before an edit (planned).
+  backup_retention_days:
+    name: Backup Retention (Days)
+    description: Delete pre-edit YAML backups older than this many days (planned).
+  ha_mcp:
     name: Auto-Wire Home Assistant MCP Server
-    description: Automatically connects `agy` to Home Assistant's built-in Model Context Protocol Server (`/api/mcp`) using Supervisor authentication when the integration is enabled in Home Assistant.
+    description: Connect OpenCode to Home Assistant's built-in Model Context Protocol Server (`/api/mcp`) with Supervisor authentication when the integration is enabled in Home Assistant (planned).
   enable_terminal_tab:
-    name: Enable Terminal Fallback Tab
-    description: Run an internal `ttyd` shell accessible from the slide-out menu for OAuth sign-in or raw CLI access.
+    name: Enable Terminal Tab
+    description: Run an internal `ttyd` shell, accessible from the menu, for `opencode auth login` or raw CLI access.
   allowed_non_admin_users:
     name: Allowed Non-Admin Users (Trusted Only)
-    description: "Optional list of exact Home Assistant username or user ID entries allowed to access the Antigravity UI (empty by default = admins only). Only add trusted household members (never guests or wall tablets): enabled users can prompt an agent that has Home Assistant/Supervisor permissions (hassio_role manager, homeassistant_config:rw), even though /terminal, settings changes, ACP restarts, Google sign-in, and Turbo mode stay admin-only. Home Assistant's static panel_admin flag keeps the sidebar entry visible to all users."
+    description: "Optional list of exact Home Assistant usernames or user IDs allowed to use the add-on (empty by default = admins only). Only add trusted household members: enabled users can prompt an agent with the add-on's Home Assistant permissions, while settings changes, restarts, terminal access, and full-auto mode remain admin-only (planned)."
   allowed_apps:
     name: Connected Apps (Allowlist)
-    description: List of Home Assistant app (add-on) slugs that Antigravity may inspect, control via `ha-api app`, and auto-wire MCP connections for (ESPHome `/api/mcp`, `ha-mcp`, or generic `/api/mcp` / `/mcp` endpoints). Empty (default off) until enabled per app in Settings → Connected apps.
+    description: List of Home Assistant app (add-on) slugs that the agent may inspect, control, and auto-wire MCP connections for. Empty (default off) until enabled per app in Settings (planned).
   per_user_chats:
     name: Separate Chats Per User
-    description: "Give each Home Assistant user their own chat view, sidebar conversation list, /btw side questions, and artifact viewer UI (disabled by default = shared view). This is UI-level conversation separation only — not container, filesystem, or sandbox isolation. Users still share the same agy process, /homeassistant files, on-disk session storage, and Google account quota."
+    description: "Give each Home Assistant user their own chat list and view (disabled by default = shared view). UI-level separation only: users still share the same OpenCode server, `/homeassistant` files, and provider credentials (planned)."
   notify_service:
-    name: Completion Notifications - Legacy Single Service (Optional)
-    description: "Legacy single Home Assistant notify service (e.g. notify.mobile_app_your_phone). Prefer Notification Devices below; Settings → Account & system → Notifications can pick devices and customize events."
-  notify_services:
-    name: Notification Devices
-    description: "Home Assistant notify services/devices to message (e.g. notify.mobile_app_your_phone). Manage and customize them in Settings → Account & system → Notifications."
-  notify_on_finish:
-    name: Notify When a Chat Finishes
-    description: "Send a notification when a turn finishes while you are not viewing that chat."
-  notify_on_failure:
-    name: Notify When a Chat Fails
-    description: "Send a notification when a turn fails while you are not viewing that chat."
-  notify_on_attention:
-    name: Notify When Input Is Needed
-    description: "Send a notification when the agent needs approval or an answer to ask_question."
-  notify_only_when_away:
-    name: Only Notify When the Chat Is Not Being Viewed
-    description: "When enabled, skip notifications if a visible screen is currently viewing that chat. Turn off to always notify, even while the chat is open."
-  notify_title:
-    name: Notification Title
-    description: "Title used for Home Assistant notifications (defaults to Antigravity)."
-  gemini_api_key:
-    name: Gemini API Key (Optional)
-    description: Leave empty to sign in interactively with your Google Account via the Terminal tab.
+    name: Completion Notification Service (Optional)
+    description: Home Assistant notify service to message when a turn finishes or needs input (planned).
+  event_token:
+    name: Event Endpoint Token (Optional)
+    description: When set, allows Home Assistant automations to send events to OpenCode through the bridge's authenticated endpoint (planned).

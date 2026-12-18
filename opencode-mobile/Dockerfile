@@ -2,8 +2,8 @@ ARG BUILD_ARCH=amd64
 FROM ghcr.io/home-assistant/${BUILD_ARCH}-base-debian:bookworm
 
 LABEL \
-    org.opencontainers.image.title="Home Assistant Add-on: Antigravity Mobile" \
-    org.opencontainers.image.description="Mobile-first Chat Web UI for Google Antigravity in Home Assistant Ingress (ACP + optional Terminal tab)." \
+    org.opencontainers.image.title="Home Assistant Add-on: OpenCode Mobile" \
+    org.opencontainers.image.description="Mobile-first Chat Web UI for OpenCode in Home Assistant Ingress (HTTP API + optional Terminal tab)." \
     org.opencontainers.image.licenses="MIT"
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
@@ -12,6 +12,7 @@ ARG BUILD_ARCH=amd64
 ARG TTYD_VERSION=1.7.7
 ARG HA_CLI_VERSION=4.32.0
 ARG YQ_VERSION=v4.45.4
+ARG OPENCODE_VERSION=2.6.4
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     bash \
@@ -45,6 +46,18 @@ ENV LANG=en_US.UTF-8 \
     HOME=/root \
     PATH="/root/.local/bin:/usr/local/bin:${PATH}"
 
+# Install OpenCode (standalone binary, no runtime dependencies)
+RUN case "${BUILD_ARCH}" in \
+        amd64) OPENCODE_ARCH="x64" ;; \
+        aarch64) OPENCODE_ARCH="arm64" ;; \
+        *) echo "Unsupported architecture: ${BUILD_ARCH}" && exit 1 ;; \
+    esac \
+    && curl -fsSL "https://opencode.ai/files/bin/${OPENCODE_VERSION}/opencode-linux-${OPENCODE_ARCH}.tar.gz" -o /tmp/opencode.tar.gz \
+    && tar -xzf /tmp/opencode.tar.gz -C /tmp opencode \
+    && install -m 0755 /tmp/opencode /usr/local/bin/opencode \
+    && rm -f /tmp/opencode.tar.gz /tmp/opencode \
+    && opencode --version
+
 # Install ttyd for optional local-only Terminal tab fallback (proxied behind port 7681)
 RUN case "${BUILD_ARCH}" in \
         amd64) TTYD_ARCH="x86_64" ;; \
@@ -70,32 +83,21 @@ RUN case "${BUILD_ARCH}" in \
 # Install yamllint & requests for HA YAML checks and ha-api
 RUN pip3 install --no-cache-dir --break-system-packages yamllint==1.37.1 requests==2.32.3
 
-# Pre-install Antigravity CLI (`agy`) and keep a bundled fallback in /usr/local/bin/agy
-RUN (curl -fsSL https://antigravity.google/cli/install.sh -o /tmp/agy-install.sh \
-    && bash /tmp/agy-install.sh </dev/null \
-    && rm -f /tmp/agy-install.sh \
-    && if [ -x /root/.local/bin/agy ]; then cp -f /root/.local/bin/agy /usr/local/bin/agy; fi) || true
-
-# Copy mobile web app + ACP bridge
-COPY app/ /opt/antigravity-mobile/
+# Copy mobile web app + OpenCode bridge
+COPY app/ /opt/opencode-mobile/
 
 # Copy Home Assistant smart-home harness
-COPY harness/ /opt/ha-agy-harness/
+COPY harness/ /opt/ha-opencode-harness/
 
 # Copy s6-overlay init scripts, services, and helper binaries
 COPY rootfs/ /
 
-RUN chmod +x \
-    /etc/cont-init.d/00-setup-antigravity.sh \
-    /etc/services.d/web/run \
-    /etc/services.d/web/finish \
-    /etc/services.d/ttyd/run \
-    /etc/services.d/ttyd/finish \
-    /usr/local/bin/ha-api \
-    /usr/local/bin/prepare-ttyd-ui \
-    /usr/local/bin/terminal-entrypoint \
-    /opt/ha-agy-harness/hooks/*.sh \
-    /opt/ha-agy-harness/skills/ha-diagnostics/scripts/*.sh \
-    && /usr/local/bin/prepare-ttyd-ui || true
+RUN find /etc/cont-init.d /etc/services.d -type f -exec chmod +x {} + \
+    && chmod +x \
+        /usr/local/bin/ha-api \
+        /usr/local/bin/prepare-ttyd-ui \
+        /usr/local/bin/terminal-entrypoint \
+    && find /opt/ha-opencode-harness -type f -name '*.sh' -exec chmod +x {} + \
+    && (/usr/local/bin/prepare-ttyd-ui || true)
 
 WORKDIR /homeassistant

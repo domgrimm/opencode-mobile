@@ -11,32 +11,87 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
-ADDON = ROOT / "antigravity-mobile"
+ADDON = ROOT / "opencode-mobile"
 
 
 class TestAddonPackaging(unittest.TestCase):
     def test_repository_yaml(self) -> None:
         data = yaml.safe_load((ROOT / "repository.yaml").read_text(encoding="utf-8"))
-        self.assertIn("name", data)
-        self.assertIn("maintainer", data)
+        self.assertEqual(data.get("name"), "OpenCode Mobile for Home Assistant (Beta)")
+        self.assertEqual(data.get("url"), "https://github.com/domgrimm/opencode-mobile")
+        self.assertEqual(data.get("maintainer"), "domgrimm")
 
     def test_config_yaml_and_translations(self) -> None:
         cfg = yaml.safe_load((ADDON / "config.yaml").read_text(encoding="utf-8"))
-        self.assertEqual(cfg["slug"], "antigravity_mobile")
+        self.assertEqual(cfg["name"], "OpenCode Mobile (Beta)")
+        self.assertEqual(cfg["slug"], "opencode_mobile")
+        self.assertEqual(cfg["stage"], "experimental")
+        self.assertEqual(cfg["url"], "https://github.com/domgrimm/opencode-mobile")
+        self.assertEqual(cfg["panel_title"], "OpenCode Beta")
+        self.assertEqual(cfg["panel_icon"], "mdi:creation")
+        self.assertIn("opencode", str(cfg.get("description", "")).lower())
         self.assertTrue(cfg["ingress"])
         self.assertEqual(cfg["ingress_port"], 7681)
         self.assertIs(cfg.get("panel_admin"), False)
         self.assertTrue(cfg["homeassistant_api"])
         self.assertTrue(cfg["hassio_api"])
-        self.assertEqual(set(cfg["options"].keys()), set(cfg["schema"].keys()))
+        self.assertEqual(cfg["hassio_role"], "manager")
+        self.assertEqual(
+            cfg.get("map"),
+            [
+                "homeassistant_config:rw",
+                "app_config:rw",
+                "share:rw",
+                "ssl:ro",
+                "backup:rw",
+            ],
+        )
+        expected_options = {
+            "opencode_auto_update",
+            "working_directory",
+            "execution_mode",
+            "allow_full_auto",
+            "enable_safety_hooks",
+            "auto_backup_before_edit",
+            "backup_retention_days",
+            "ha_mcp",
+            "enable_terminal_tab",
+            "allowed_non_admin_users",
+            "allowed_apps",
+            "per_user_chats",
+            "notify_service",
+            "event_token",
+        }
+        self.assertEqual(set(cfg["options"].keys()), expected_options)
+        self.assertEqual(set(cfg["schema"].keys()), expected_options)
+        self.assertNotIn("gemini_api_key", cfg["options"])
+        self.assertIs(cfg["options"].get("opencode_auto_update"), True)
+        self.assertEqual(cfg["options"].get("working_directory"), "/homeassistant")
+        self.assertEqual(cfg["options"].get("execution_mode"), "default")
+        self.assertIs(cfg["options"].get("allow_full_auto"), False)
+        self.assertIs(cfg["options"].get("enable_safety_hooks"), True)
+        self.assertIs(cfg["options"].get("auto_backup_before_edit"), True)
+        self.assertEqual(cfg["options"].get("backup_retention_days"), 14)
+        self.assertIs(cfg["options"].get("ha_mcp"), True)
+        self.assertIs(cfg["options"].get("enable_terminal_tab"), True)
         self.assertEqual(cfg["options"].get("allowed_non_admin_users"), [])
         self.assertEqual(cfg["options"].get("allowed_apps"), [])
         self.assertIs(cfg["options"].get("per_user_chats"), False)
+        self.assertEqual(cfg["options"].get("notify_service"), "")
+        self.assertEqual(cfg["options"].get("event_token"), "")
+        self.assertEqual(
+            cfg["schema"].get("execution_mode"),
+            "list(default|accept-edits|plan|auto)",
+        )
+        self.assertEqual(cfg["schema"].get("event_token"), "password?")
+        self.assertEqual(cfg["schema"].get("backup_retention_days"), "int(1,)")
 
         trans = yaml.safe_load((ADDON / "translations" / "en.yaml").read_text(encoding="utf-8"))
         self.assertEqual(set(trans["configuration"].keys()), set(cfg["options"].keys()))
-        self.assertTrue(str(cfg.get("url", "")).startswith("https://github.com/"))
-        self.assertRegex(str(cfg.get("image", "")), r"^ghcr\.io/[a-z0-9-]+/antigravity-mobile-\{arch\}$")
+        for key, entry in trans["configuration"].items():
+            self.assertTrue(entry.get("name"), f"Missing translation name for {key}")
+            self.assertTrue(entry.get("description"), f"Missing translation description for {key}")
+        self.assertRegex(str(cfg.get("image", "")), r"^ghcr\.io/[a-z0-9-]+/opencode-mobile-\{arch\}$")
 
     def test_publication_docs_and_branding_assets(self) -> None:
         for path in [
@@ -62,21 +117,74 @@ class TestAddonPackaging(unittest.TestCase):
 
     def test_shell_scripts_syntax(self) -> None:
         scripts = [
-            ADDON / "rootfs/etc/cont-init.d/00-setup-antigravity.sh",
+            ADDON / "rootfs/etc/cont-init.d/00-setup-opencode.sh",
             ADDON / "rootfs/etc/services.d/web/run",
             ADDON / "rootfs/etc/services.d/web/finish",
+            ADDON / "rootfs/etc/services.d/opencode/run",
             ADDON / "rootfs/etc/services.d/ttyd/run",
             ADDON / "rootfs/etc/services.d/ttyd/finish",
             ADDON / "rootfs/usr/local/bin/ha-api",
             ADDON / "rootfs/usr/local/bin/prepare-ttyd-ui",
             ADDON / "rootfs/usr/local/bin/terminal-entrypoint",
-            ADDON / "harness/hooks/pre_edit_backup.sh",
-            ADDON / "harness/hooks/session_start.sh",
         ]
+        scripts.extend(sorted((ADDON / "harness/ha/skills").rglob("*.sh")))
         for script in scripts:
             self.assertTrue(script.is_file(), f"Missing {script}")
             res = subprocess.run(["bash", "-n", str(script)], capture_output=True, text=True)
             self.assertEqual(res.returncode, 0, f"Syntax error in {script}: {res.stderr}")
+        self.assertFalse((ADDON / "rootfs/etc/cont-init.d/00-setup-antigravity.sh").exists())
+
+    def test_dockerfile_and_workflows(self) -> None:
+        dockerfile = (ADDON / "Dockerfile").read_text(encoding="utf-8")
+        self.assertIn("FROM ghcr.io/home-assistant/${BUILD_ARCH}-base-debian:bookworm", dockerfile)
+        self.assertRegex(dockerfile, r"(?m)^ARG OPENCODE_VERSION=\d+\.\d+\.\d+")
+        self.assertIn("opencode.ai/files/bin/${OPENCODE_VERSION}/opencode-linux-${OPENCODE_ARCH}.tar.gz", dockerfile)
+        self.assertIn("COPY app/ /opt/opencode-mobile/", dockerfile)
+        self.assertNotIn("antigravity", dockerfile.lower())
+        self.assertNotIn("agy", dockerfile.lower())
+
+        build_wf = (ROOT / ".github/workflows/build.yml").read_text(encoding="utf-8")
+        self.assertIn("opencode-mobile", build_wf)
+        self.assertIn("opencode-mobile-${BUILD_ARCH}", build_wf)
+        self.assertIn("OPENCODE_VERSION", build_wf)
+
+        tests_wf = yaml.safe_load((ROOT / ".github/workflows/tests.yml").read_text(encoding="utf-8"))
+        steps = tests_wf["jobs"]["unittest"]["steps"]
+        self.assertTrue(any("3.11" in str(step.get("with", {}).get("python-version", "")) for step in steps))
+        self.assertTrue(any("20" in str(step.get("with", {}).get("node-version", "")) for step in steps))
+        self.assertTrue(any("pyyaml" in str(step.get("run", "")) and "aiohttp" in str(step.get("run", "")) for step in steps))
+
+        watch_wf = yaml.safe_load(
+            (ROOT / ".github/workflows/watch-opencode-upstream.yml").read_text(encoding="utf-8")
+        )
+        triggers = watch_wf.get("on") or watch_wf.get(True)
+        self.assertIn("schedule", triggers)
+        self.assertIn("workflow_dispatch", triggers)
+        self.assertIn("pull-requests", str(watch_wf.get("permissions", "")))
+        self.assertFalse((ROOT / ".github/workflows/watch-agy-upstream.yml").exists())
+        self.assertFalse((ROOT / ".github/scripts/probe_agy_upstream.py").exists())
+
+    def test_service_scripts_use_opencode_paths_and_env(self) -> None:
+        web_run = (ADDON / "rootfs/etc/services.d/web/run").read_text(encoding="utf-8")
+        self.assertIn("/opt/opencode-mobile/server.py", web_run)
+        self.assertIn("PORT=7681", web_run)
+        self.assertIn("/etc/profile.d/opencode-ha.sh", web_run)
+        self.assertIn("OC_ENABLE_TERMINAL", web_run)
+        self.assertIn("OC_WORK_DIR", web_run)
+        self.assertNotIn("antigravity", web_run.lower())
+        self.assertNotIn("AGY_", web_run)
+
+        for rel in (
+            "rootfs/etc/services.d/web/run",
+            "rootfs/etc/services.d/web/finish",
+            "rootfs/etc/services.d/ttyd/run",
+            "rootfs/etc/services.d/ttyd/finish",
+            "rootfs/usr/local/bin/ha-api",
+            "rootfs/usr/local/bin/terminal-entrypoint",
+        ):
+            text = (ADDON / rel).read_text(encoding="utf-8")
+            self.assertNotIn("antigravity", text.lower(), rel)
+            self.assertNotIn("AGY_", text, rel)
 
     def test_frontend_uses_ingress_safe_relative_urls(self) -> None:
         html = (ADDON / "app/static/index.html").read_text(encoding="utf-8")

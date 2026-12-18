@@ -12,9 +12,9 @@ OPTIONS_FILE="${HA_OPTIONS_PATH:-/data/options.json}"
 CACHE_FILE="${HA_CACHE_FILE:-/tmp/ha_entity_cache.tsv}"
 CACHE_TTL_SEC="${HA_CACHE_TTL:-120}"
 
-if [ -z "${SUPERVISOR_TOKEN}" ] && [ -f /etc/profile.d/antigravity-ha.sh ]; then
+if [ -z "${SUPERVISOR_TOKEN}" ] && [ -f /etc/profile.d/opencode-ha.sh ]; then
     # shellcheck disable=SC1091
-    source /etc/profile.d/antigravity-ha.sh
+    source /etc/profile.d/opencode-ha.sh
 fi
 
 if [ -z "${SUPERVISOR_TOKEN}" ]; then
@@ -40,7 +40,7 @@ validate_dotted_id() {
 
 require_allowed_app() {
     local slug="$1"
-    if [[ ! "${slug}" =~ ^[a-z0-9][a-z0-9_-]{0,127}$ ]] || [ "${slug}" = "self" ] || [ "${slug}" = "antigravity_mobile" ] || [[ "${slug}" =~ _antigravity_mobile$ ]]; then
+    if [[ ! "${slug}" =~ ^[a-z0-9][a-z0-9_-]{0,127}$ ]] || [ "${slug}" = "self" ] || [ "${slug}" = "opencode_mobile" ] || [[ "${slug}" =~ _opencode_mobile$ ]]; then
         echo "Error: invalid app slug '${slug}'" >&2
         exit 1
     fi

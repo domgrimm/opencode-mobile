@@ -1,20 +1,20 @@
 #!/usr/bin/with-contenv bashio
 # ==============================================================================
-# Home Assistant Add-on: Antigravity Mobile
-# Runs local-only ttyd on 127.0.0.1:7682 for the optional Terminal tab fallback
+# Home Assistant Add-on: OpenCode Mobile
+# Runs local-only ttyd on 127.0.0.1:7682 for the optional Terminal tab
 # ==============================================================================
 
-if [ -f /etc/profile.d/antigravity-ha.sh ]; then
+if [ -f /etc/profile.d/opencode-ha.sh ]; then
     # shellcheck disable=SC1091
-    source /etc/profile.d/antigravity-ha.sh
+    source /etc/profile.d/opencode-ha.sh
 fi
 
-if [ "${AGY_ENABLE_TERMINAL:-true}" != "true" ]; then
-    bashio::log.info "Terminal fallback tab disabled by configuration."
+if [ "${OC_ENABLE_TERMINAL:-true}" != "true" ]; then
+    bashio::log.info "Terminal tab disabled by configuration."
     exec sleep infinity
 fi
 
-WORK_DIR="${AGY_WORK_DIR:-/homeassistant}"
+WORK_DIR="${OC_WORK_DIR:-/homeassistant}"
 [ ! -d "${WORK_DIR}" ] && WORK_DIR="/config"
 
 if [ ! -s /usr/share/ttyd/index.html ] && [ -x /usr/local/bin/prepare-ttyd-ui ]; then
@@ -26,7 +26,7 @@ if [ -s /usr/share/ttyd/index.html ]; then
     INDEX_ARGS=(--index /usr/share/ttyd/index.html)
 fi
 
-bashio::log.info "Starting internal Terminal fallback (ttyd) on 127.0.0.1:7682..."
+bashio::log.info "Starting internal Terminal (ttyd) on 127.0.0.1:7682..."
 exec ttyd \
     --port 7682 \
     --interface 127.0.0.1 \

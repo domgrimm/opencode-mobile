@@ -6,11 +6,11 @@ on:
       - main
       - beta
     paths:
-      - "antigravity-mobile/**"
+      - "opencode-mobile/**"
       - ".github/workflows/build.yml"
   pull_request:
     paths:
-      - "antigravity-mobile/**"
+      - "opencode-mobile/**"
       - ".github/workflows/build.yml"
   release:
     types:
@@ -54,7 +54,8 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
           BUILD_ARCH: ${{ matrix.arch }}
         run: |
-          VERSION=$(python3 -c 'import re; m = re.search(r"^version:\s*[\"\x27]?([^\s\"\x27]+)", open("antigravity-mobile/config.yaml", encoding="utf-8").read(), re.M); assert m, "version not found"; print(m.group(1))')
+          VERSION=$(python3 -c 'import re; m = re.search(r"^version:\s*[\"\x27]?([^\s\"\x27]+)", open("opencode-mobile/config.yaml", encoding="utf-8").read(), re.M); assert m, "version not found"; print(m.group(1))')
+          OPENCODE_VERSION=$(python3 -c 'import re; m = re.search(r"^ARG\s+OPENCODE_VERSION=(\S+)", open("opencode-mobile/Dockerfile", encoding="utf-8").read(), re.M); assert m, "OpenCode version not found"; print(m.group(1))')
           OWNER=$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')
           SHOULD_PUSH="true"
           if [ "${EVENT_NAME}" = "pull_request" ]; then
@@ -62,12 +63,13 @@ jobs:
           elif [ "${EVENT_NAME}" = "workflow_dispatch" ] && [ "${INPUT_PUSH}" = "false" ]; then
             SHOULD_PUSH="false"
           fi
-          IMAGE="ghcr.io/${OWNER}/antigravity-mobile-${BUILD_ARCH}"
+          IMAGE="ghcr.io/${OWNER}/opencode-mobile-${BUILD_ARCH}"
           CHANNEL_TAG="latest"
           if [ "${REF_NAME}" = "beta" ] || [[ "${VERSION}" == *-* ]]; then
             CHANNEL_TAG="beta"
           fi
           echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "opencode_version=${OPENCODE_VERSION}" >> "${GITHUB_OUTPUT}"
           echo "owner=${OWNER}" >> "${GITHUB_OUTPUT}"
           echo "should_push=${SHOULD_PUSH}" >> "${GITHUB_OUTPUT}"
           {
@@ -76,7 +78,7 @@ jobs:
             echo "${IMAGE}:${CHANNEL_TAG}"
             echo "EOF"
           } >> "${GITHUB_OUTPUT}"
-          echo "Resolved version=${VERSION}, owner=${OWNER}, channel=${CHANNEL_TAG}, should_push=${SHOULD_PUSH}"
+          echo "Resolved version=${VERSION}, opencode=${OPENCODE_VERSION}, owner=${OWNER}, channel=${CHANNEL_TAG}, should_push=${SHOULD_PUSH}"
 
       - name: Set up QEMU (arm64)
         if: matrix.arch == 'aarch64'
@@ -98,11 +100,12 @@ jobs:
       - name: Build and push add-on image
         uses: docker/build-push-action@v6
         with:
-          context: ./antigravity-mobile
-          file: ./antigravity-mobile/Dockerfile
+          context: ./opencode-mobile
+          file: ./opencode-mobile/Dockerfile
           platforms: ${{ matrix.platform }}
           build-args: |
             BUILD_ARCH=${{ matrix.arch }}
+            OPENCODE_VERSION=${{ steps.meta.outputs.opencode_version }}
           push: ${{ steps.meta.outputs.should_push == 'true' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: |

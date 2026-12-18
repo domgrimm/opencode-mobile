@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
 exit_code=$1
 if [ "${exit_code}" -ne 0 ] && [ "${exit_code}" -ne 256 ]; then
-    echo "[antigravity-mobile] Web server exited with code ${exit_code}, restarting..."
+    echo "[opencode-mobile] Web server exited with code ${exit_code}, restarting..."
 fi
