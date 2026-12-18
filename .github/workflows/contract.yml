@@ -1,0 +1,46 @@
+name: OpenCode Contract
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+      - beta
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: contract-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  contract:
+    name: OpenCode API Contract
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Download OpenCode binary
+        run: |
+          mkdir -p tools
+          curl -fsSL https://opencode.ai/update/api/latest/cli/opencode/opencode-linux-x64.tar.gz \
+            | tar -xz -C tools
+          chmod +x tools/opencode
+
+      - name: Run contract test
+        env:
+          OPENCODE_BIN: ${{ github.workspace }}/tools/opencode
+        run: python3 tests/contract/contract_test.py
