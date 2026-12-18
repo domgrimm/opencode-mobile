@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import json
 import logging
@@ -277,6 +278,9 @@ async def _ingress_access_middleware(
     if not auth or not auth["allowed"]:
         logger.warning("Blocked unauthorized Ingress request %s %s for user=%s", request.method, request.path, user_label)
         return _forbidden_response(request)
+    if request.path.startswith("/desktop") and not auth["is_admin"]:
+        logger.warning("Blocked non-admin desktop request %s %s", request.method, request.path)
+        return _forbidden_response(request, terminal_only=True)
     if (request.path == "/terminal" or request.path.startswith("/terminal/")) and not auth["is_admin"]:
         logger.warning("Blocked non-admin terminal request %s %s for user=%s", request.method, request.path, user_label)
         return _forbidden_response(request, terminal_only=True)
@@ -468,6 +472,13 @@ def create_app(
     if ttyd_url is None:
         ttyd_url = os.environ.get("TTYD_UPSTREAM", "http://127.0.0.1:7682")
     terminal_upstream = ttyd_url.rstrip("/")
+    # OpenCode's own web UI is proxied under /desktop/ with the server password added.
+    desktop_upstream = str(getattr(client, "base_url", "") or os.environ.get("OC_URL", "http://127.0.0.1:4096")).rstrip("/")
+    desktop_headers = dict(getattr(getattr(client, "_transport", None), "headers", None) or {})
+    if not desktop_headers:
+        desktop_password = os.environ.get("OC_PASSWORD") or os.environ.get("OPENCODE_PASSWORD") or ""
+        if desktop_password:
+            desktop_headers["Authorization"] = "Basic " + base64.b64encode(f"opencode:{desktop_password}".encode()).decode()
 
     app = web.Application(
         client_max_size=20 * 1024 * 1024,
@@ -857,6 +868,78 @@ def create_app(
     # Reverse Proxy for Optional Terminal Tab (./terminal -> 127.0.0.1:7682)
     # ------------------------------------------------------------------
 
+    async def handle_desktop_proxy(request: web.Request) -> web.StreamResponse:
+        """Serve OpenCode's own web UI under /desktop/ with the server password added."""
+        http_client: aiohttp.ClientSession = app["http_client"]
+        tail = request.match_info.get("tail", "")
+        upstream_path = "/" + (tail.lstrip("/") if tail else "")
+        if not upstream_path.endswith("/") and (request.path.endswith("/") or request.path.endswith("/desktop")):
+            upstream_path += "/"
+        target_url = desktop_upstream + upstream_path
+        if request.query_string:
+            target_url += f"?{request.query_string}"
+
+        if request.headers.get("Upgrade", "").lower() == "websocket":
+            protocols = tuple(
+                p.strip() for p in request.headers.get("Sec-WebSocket-Protocol", "").split(",") if p.strip()
+            )
+            client_ws = web.WebSocketResponse(protocols=protocols, heartbeat=25.0)
+            await client_ws.prepare(request)
+            ws_url = target_url.replace("http://", "ws://", 1).replace("https://", "wss://", 1)
+            try:
+                async with http_client.ws_connect(ws_url, protocols=protocols, headers=desktop_headers) as upstream_ws:
+                    async def pump(src: Any, dst: Any) -> None:
+                        async for m in src:
+                            if m.type == WSMsgType.BINARY:
+                                await dst.send_bytes(m.data)
+                            elif m.type == WSMsgType.TEXT:
+                                await dst.send_str(m.data)
+                            elif m.type == WSMsgType.CLOSE:
+                                break
+                    tasks = [
+                        asyncio.create_task(pump(client_ws, upstream_ws)),
+                        asyncio.create_task(pump(upstream_ws, client_ws)),
+                    ]
+                    _, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+                    for task in pending:
+                        task.cancel()
+            except Exception as exc:
+                logger.warning("Desktop WebSocket proxy failed: %s", exc)
+            finally:
+                if not client_ws.closed:
+                    await client_ws.close()
+            return client_ws
+
+        try:
+            async with http_client.request(
+                request.method,
+                target_url,
+                headers=desktop_headers,
+                data=await request.read() if request.method != "GET" else None,
+                allow_redirects=False,
+            ) as upstream:
+                resp = web.StreamResponse(
+                    status=upstream.status,
+                    headers={
+                        k: v
+                        for k, v in upstream.headers.items()
+                        if k.lower() not in ("content-encoding", "transfer-encoding", "content-length", "connection", "location", "content-security-policy")
+                    },
+                )
+                location = upstream.headers.get("Location")
+                if location:
+                    # Keep upstream redirects inside the /desktop/ prefix.
+                    resp.headers["Location"] = "/desktop/" + location.lstrip("/")
+                resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+                await resp.prepare(request)
+                async for chunk in upstream.content.iter_any():
+                    await resp.write(chunk)
+                await resp.write_eof()
+                return resp
+        except Exception as exc:
+            logger.warning("Desktop proxy error: %s", exc)
+            return web.Response(status=502, text="OpenCode's web UI is not reachable.")
+
     async def handle_terminal_proxy(request: web.Request) -> web.StreamResponse:
         if not terminal_upstream:
             return web.Response(
@@ -974,6 +1057,8 @@ def create_app(
     app.router.add_get("/api/artifact-file", handle_artifact_file)
     app.router.add_get("/ws", handle_ws)
     app.router.add_static("/static", STATIC_DIR, show_index=False)
+    app.router.add_route("*", "/desktop", handle_desktop_proxy)
+    app.router.add_route("*", "/desktop/{tail:.*}", handle_desktop_proxy)
     app.router.add_route("*", "/terminal", handle_terminal_proxy)
     app.router.add_route("*", "/terminal/{tail:.*}", handle_terminal_proxy)
 

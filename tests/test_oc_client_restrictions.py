@@ -53,7 +53,8 @@ def base_routes() -> dict:
         },
         ("GET", "/api/command"): {"data": []},
         ("GET", "/api/skill"): {"data": []},
-        ("GET", "/api/provider"): {"data": [{"id": "stub", "name": "Stub"}]},
+        ("GET", "/api/provider"): {"data": [{"id": "stub", "name": "Stub", "activation": "enabled"}, {"id": "opencode", "activation": "enabled"}]},
+        ("GET", "/api/integration"): {"data": []},
         ("GET", "/api/session/active"): {"data": {}},
         ("GET", "/api/session"): {"data": [], "cursor": {"previous": None, "next": None}},
     }

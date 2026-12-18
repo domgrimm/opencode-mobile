@@ -457,6 +457,32 @@ class _AiohttpTransport:
             yield _lines()
 
 
+def _usable_providers(providers: Any, integrations: Any) -> set[str]:
+    """Providers the user can actually use: configured custom ones and providers with a sign-in.
+
+    OpenCode lists every catalogue model as enabled, with or without credentials.
+    """
+    connected: set[str] = set()
+    if isinstance(integrations, list):
+        connected = {
+            str(item.get("id") or "")
+            for item in integrations
+            if isinstance(item, dict) and item.get("connections")
+        }
+    usable: set[str] = set()
+    if isinstance(providers, list):
+        for prov in providers:
+            if not isinstance(prov, dict):
+                continue
+            pid = str(prov.get("id") or "")
+            if pid and (
+                str(prov.get("activation") or "") == "enabled"
+                or str(prov.get("integrationID") or pid) in connected
+            ):
+                usable.add(pid)
+    return usable
+
+
 class OCClient:
     """OpenCode HTTP API adapter that emits the same UI events as the old ACP client."""
 
@@ -1095,20 +1121,24 @@ class OCClient:
                     logger.debug("Catalog fetch %s failed: %s", path, exc)
                     return None
 
-            agents, models, commands, skills, default_model, providers = await asyncio.gather(
+            agents, models, commands, skills, default_model, providers, integrations = await asyncio.gather(
                 _safe("/api/agent"),
                 _safe("/api/model"),
                 _safe("/api/command"),
                 _safe("/api/skill"),
                 _safe("/api/model/default"),
                 _safe("/api/provider"),
+                _safe("/api/integration"),
             )
             if isinstance(agents, list):
                 self._agents = [a for a in agents if isinstance(a, dict)]
+            usable = _usable_providers(providers, integrations)
             if isinstance(models, list):
                 self._models = [
                     m for m in models
-                    if isinstance(m, dict) and m.get("enabled") is not False
+                    if isinstance(m, dict)
+                    and m.get("enabled") is not False
+                    and str(m.get("providerID") or "") in usable
                 ]
                 self._models_index = {}
                 for m in self._models:

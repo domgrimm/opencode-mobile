@@ -41,7 +41,8 @@ def base_routes() -> dict:
         },
         ("GET", "/api/command"): {"data": []},
         ("GET", "/api/skill"): {"data": []},
-        ("GET", "/api/provider"): {"data": []},
+        ("GET", "/api/provider"): {"data": [{"id": "stub", "activation": "enabled"}]},
+        ("GET", "/api/integration"): {"data": []},
         ("GET", "/api/session/active"): {"data": {}},
         ("GET", "/api/experimental/session/ses_h/context/usage"): (
             200, {"data": {"window": {"measured": 50, "limit": 100000}}}

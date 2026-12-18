@@ -84,7 +84,8 @@ def default_routes() -> dict:
         },
         ("GET", "/api/command"): {"data": [{"name": "init", "description": "Init"}]},
         ("GET", "/api/skill"): {"data": []},
-        ("GET", "/api/provider"): {"data": []},
+        ("GET", "/api/provider"): {"data": [{"id": "stub", "activation": "enabled"}]},
+        ("GET", "/api/integration"): {"data": []},
         ("GET", "/api/session/active"): {"data": {}},
     }
 
