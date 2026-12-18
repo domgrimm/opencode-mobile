@@ -12,8 +12,8 @@ from typing import Any, Awaitable, Callable
 
 logger = logging.getLogger("antigravity.notifier")
 
-DEFAULT_TITLE = "Antigravity"
-TEST_MESSAGE = "Test notification from Antigravity Mobile."
+DEFAULT_TITLE = "OpenCode"
+TEST_MESSAGE = "Test notification from OpenCode Mobile."
 _SERVICE_RE = re.compile(r"^(?:notify\.)?([a-z0-9_]{1,128})$")
 _MOBILE_NOTIFICATION_NAME_RE = re.compile(r"(?i)^send (?:a )?notification to\s+")
 EVENT_OPTION_KEYS = {

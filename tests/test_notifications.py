@@ -249,7 +249,7 @@ class NotifierUnitTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(res["ok"])
         self.assertEqual(res["sent"], ["mobile_app_phone", "mobile_app_tablet"])
         self.assertEqual(res["message"], "Test notification sent to 2 devices.")
-        self.assertEqual(poster.calls[0][1]["message"], "Test notification from Antigravity Mobile.")
+        self.assertEqual(poster.calls[0][1]["message"], "Test notification from OpenCode Mobile.")
 
         poster.status = 400
         poster.body = {"message": "Service not found"}

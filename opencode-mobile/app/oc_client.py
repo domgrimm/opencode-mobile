@@ -2740,7 +2740,7 @@ class OCClient:
             # Turbo is an ACP concept; map it to the full-auto agent when configured.
             if not self.allow_turbo:
                 raise RuntimeError(
-                    "Turbo mode is disabled. Enable allow_turbo_mode in Home Assistant app Configuration."
+                    "Auto mode is disabled. Enable allow_full_auto in the Home Assistant app configuration."
                 )
             agent_ids = {a["id"] for a in self._visible_agents()}
             agent_id = "ha-full-auto" if "ha-full-auto" in agent_ids else self._default_agent_id()
