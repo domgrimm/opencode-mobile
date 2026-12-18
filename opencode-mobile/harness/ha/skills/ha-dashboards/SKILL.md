@@ -111,11 +111,8 @@ sections:
 ```
 
 ## Step 4: Storage Dashboard Updates
-When editing `.storage/lovelace*`:
-1. Create a quick backup:
-   ```bash
-   cp /homeassistant/.storage/lovelace /data/backups/lovelace.$(date +%s).bak 2>/dev/null || true
-   ```
+The `ha-harness` plugin backs up existing YAML/JSON before edits automatically (and validation runs after). When editing `.storage/lovelace*`:
+1. Confirm the change with the user; edits that touch `.storage/core.*` or `.storage/auth*` are guarded and can corrupt state.
 2. Verify JSON integrity after edits:
    ```bash
    jq empty /homeassistant/.storage/lovelace

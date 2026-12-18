@@ -1,0 +1,20 @@
+#!/usr/bin/with-contenv bashio
+# ==============================================================================
+# Home Assistant Add-on: OpenCode Mobile
+# Runs the OpenCode HTTP server on loopback 127.0.0.1:4096
+# ==============================================================================
+
+if [ -f /etc/profile.d/opencode-ha.sh ]; then
+    # shellcheck disable=SC1091
+    source /etc/profile.d/opencode-ha.sh
+fi
+
+WORK_DIR="${OC_WORK_DIR:-/homeassistant}"
+if [ ! -d "${WORK_DIR}" ]; then
+    WORK_DIR="/homeassistant"
+fi
+[ ! -d "${WORK_DIR}" ] && WORK_DIR="/"
+
+bashio::log.info "Starting OpenCode server on 127.0.0.1:4096 (workdir: ${WORK_DIR})..."
+cd "${WORK_DIR}" || true
+exec opencode serve --hostname 127.0.0.1 --port 4096
