@@ -1,0 +1,116 @@
+name: Build & Publish Add-on Images
+
+on:
+  push:
+    branches:
+      - main
+      - beta
+    paths:
+      - "antigravity-mobile/**"
+      - ".github/workflows/build.yml"
+  pull_request:
+    paths:
+      - "antigravity-mobile/**"
+      - ".github/workflows/build.yml"
+  release:
+    types:
+      - published
+  workflow_dispatch:
+    inputs:
+      push:
+        description: "Push built images to GitHub Container Registry (GHCR)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: Build (${{ matrix.arch }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            platform: linux/amd64
+          - arch: aarch64
+            platform: linux/arm64
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Extract add-on metadata
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_PUSH: ${{ inputs.push }}
+          REF_NAME: ${{ github.ref_name }}
+          BUILD_ARCH: ${{ matrix.arch }}
+        run: |
+          VERSION=$(python3 -c 'import re; m = re.search(r"^version:\s*[\"\x27]?([^\s\"\x27]+)", open("antigravity-mobile/config.yaml", encoding="utf-8").read(), re.M); assert m, "version not found"; print(m.group(1))')
+          OWNER=$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')
+          SHOULD_PUSH="true"
+          if [ "${EVENT_NAME}" = "pull_request" ]; then
+            SHOULD_PUSH="false"
+          elif [ "${EVENT_NAME}" = "workflow_dispatch" ] && [ "${INPUT_PUSH}" = "false" ]; then
+            SHOULD_PUSH="false"
+          fi
+          IMAGE="ghcr.io/${OWNER}/antigravity-mobile-${BUILD_ARCH}"
+          CHANNEL_TAG="latest"
+          if [ "${REF_NAME}" = "beta" ] || [[ "${VERSION}" == *-* ]]; then
+            CHANNEL_TAG="beta"
+          fi
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "owner=${OWNER}" >> "${GITHUB_OUTPUT}"
+          echo "should_push=${SHOULD_PUSH}" >> "${GITHUB_OUTPUT}"
+          {
+            echo "tags<<EOF"
+            echo "${IMAGE}:${VERSION}"
+            echo "${IMAGE}:${CHANNEL_TAG}"
+            echo "EOF"
+          } >> "${GITHUB_OUTPUT}"
+          echo "Resolved version=${VERSION}, owner=${OWNER}, channel=${CHANNEL_TAG}, should_push=${SHOULD_PUSH}"
+
+      - name: Set up QEMU (arm64)
+        if: matrix.arch == 'aarch64'
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        if: steps.meta.outputs.should_push == 'true'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push add-on image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./antigravity-mobile
+          file: ./antigravity-mobile/Dockerfile
+          platforms: ${{ matrix.platform }}
+          build-args: |
+            BUILD_ARCH=${{ matrix.arch }}
+          push: ${{ steps.meta.outputs.should_push == 'true' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ steps.meta.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            io.hass.version=${{ steps.meta.outputs.version }}
+            io.hass.type=addon
+            io.hass.arch=${{ matrix.arch }}
+          cache-from: type=gha,scope=addon-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=addon-${{ matrix.arch }}

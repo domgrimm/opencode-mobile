@@ -1,0 +1,50 @@
+{
+  "sessionID": "ses_d751c9625ffehqLQukZnIeeeZV",
+  "responses": {
+    "GET /api/session/{id}/permission": {
+      "status": 200,
+      "body": {
+        "data": [
+          {
+            "id": "per_28ae36b90001Z70LuhmY3PMif1",
+            "sessionID": "ses_d751c9625ffehqLQukZnIeeeZV",
+            "action": "shell",
+            "resources": [
+              "echo permission-test"
+            ],
+            "save": [
+              "echo *"
+            ],
+            "source": {
+              "type": "tool",
+              "messageID": "msg_28ae36b24001U5JVm7WS0xp7lg",
+              "id": "call_stub_1"
+            }
+          }
+        ]
+      }
+    },
+    "GET /api/session/{id}/form": {
+      "status": 200,
+      "body": {
+        "data": []
+      }
+    },
+    "GET /api/session/{id}/inbox": {
+      "status": 200,
+      "body": {
+        "data": []
+      }
+    },
+    "GET /api/session/active": {
+      "status": 200,
+      "body": {
+        "data": {
+          "ses_d751c9625ffehqLQukZnIeeeZV": {
+            "type": "running"
+          }
+        }
+      }
+    }
+  }
+}

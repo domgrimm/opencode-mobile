@@ -1,0 +1,22 @@
+#!/usr/bin/with-contenv bashio
+# ==============================================================================
+# Home Assistant Add-on: Antigravity Mobile
+# Runs the Mobile Chat Web UI + ACP Bridge on Ingress port 7681
+# ==============================================================================
+
+if [ -f /etc/profile.d/antigravity-ha.sh ]; then
+    # shellcheck disable=SC1091
+    source /etc/profile.d/antigravity-ha.sh
+fi
+
+export PORT=7681
+export HOST=0.0.0.0
+
+if [ "${AGY_ENABLE_TERMINAL:-true}" = "true" ]; then
+    export TTYD_UPSTREAM="http://127.0.0.1:7682"
+else
+    export TTYD_UPSTREAM=""
+fi
+
+bashio::log.info "Starting Antigravity Mobile Web UI on port ${PORT} (workdir: ${AGY_WORK_DIR:-/homeassistant})..."
+exec python3 /opt/antigravity-mobile/server.py

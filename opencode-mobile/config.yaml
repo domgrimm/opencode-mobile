@@ -1,0 +1,70 @@
+name: Antigravity Mobile (Beta)
+version: "1.8.0-beta.3"
+slug: antigravity_mobile
+stage: experimental
+url: "https://github.com/domgrimm/antigravity-mobile-addon"
+image: "ghcr.io/domgrimm/antigravity-mobile-{arch}"
+description: "Mobile-first native chat Web UI for Google Antigravity in Home Assistant Ingress, powered by ACP with an optional Terminal tab fallback."
+arch:
+  - aarch64
+  - amd64
+startup: services
+boot: auto
+init: false
+ingress: true
+ingress_port: 7681
+panel_icon: mdi:creation
+panel_title: Antigravity Beta
+panel_admin: false
+homeassistant_api: true
+hassio_api: true
+hassio_role: manager
+map:
+  - homeassistant_config:rw
+  - app_config:rw
+  - share:rw
+  - ssl:ro
+  - backup:rw
+options:
+  agy_auto_update: true
+  working_directory: "/homeassistant"
+  execution_mode: "default"
+  allow_turbo_mode: false
+  enable_safety_hooks: true
+  auto_backup_before_edit: true
+  enable_ha_mcp: true
+  enable_terminal_tab: true
+  allowed_non_admin_users: []
+  allowed_apps: []
+  per_user_chats: false
+  notify_service: ""
+  notify_services: []
+  notify_on_finish: true
+  notify_on_failure: true
+  notify_on_attention: true
+  notify_only_when_away: true
+  notify_title: "Antigravity"
+  gemini_api_key: ""
+schema:
+  agy_auto_update: bool
+  working_directory: str
+  execution_mode: "list(default|accept-edits|auto|turbo|plan)"
+  allow_turbo_mode: bool
+  enable_safety_hooks: bool
+  auto_backup_before_edit: bool
+  enable_ha_mcp: bool
+  enable_terminal_tab: bool
+  allowed_non_admin_users:
+    - str
+  allowed_apps:
+    - str
+  per_user_chats: bool
+  notify_service: str
+  notify_services:
+    - str
+  notify_on_finish: bool
+  notify_on_failure: bool
+  notify_on_attention: bool
+  notify_only_when_away: bool
+  notify_title: str
+  gemini_api_key: "password?"
