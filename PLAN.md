@@ -6,6 +6,17 @@ Most of the reference carries over; the new work is one engine adapter and a sma
 
 Researched against the OpenCode V2 docs and OpenAPI spec on 2026-12-19.
 
+## Status (2026-12-19)
+
+Phases 0 to 3 are built and committed; nothing has been tested on a real Home Assistant install yet.
+
+- **Done:** the engine adapter, bridge, harness plugin, front end, packaging and the contract test.
+- **Verified:** 143 unit tests pass. The stack (stub model, OpenCode 2.6.4, bridge, chat UI, Desktop page) ran end to end in a headless browser with no page errors.
+- **Not verified:** the built image on a Home Assistant box, sign-in with a real provider, notifications, and the plugin's backup code beyond the one manual check.
+- **Still to do from phase 4:** provider sign-in from the UI on a real provider, scheduled prompts, Home Assistant events into OpenCode, new icon and logo artwork.
+- **Known gap:** the adapter is about 5,300 lines, larger than planned.
+- **Testing rule:** any local OpenCode test server must run with an isolated home folder. OpenCode reads `auth.json` from its data folder even when the config and database are pointed elsewhere.
+
 ---
 
 ## 0. Decisions taken (change these first if you disagree)
