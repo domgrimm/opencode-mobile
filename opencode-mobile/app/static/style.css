@@ -1614,7 +1614,8 @@ body {
   cursor: pointer;
 }
 
-.ask-option-btn.recommended {
+.ask-option-btn.recommended,
+.ask-option-btn.selected {
   border-color: rgba(56, 189, 248, 0.45);
   background: var(--accent-soft);
 }
@@ -1622,6 +1623,23 @@ body {
 .ask-option-btn:hover,
 .ask-option-btn:active {
   border-color: var(--accent);
+}
+
+.ask-free-input {
+  width: 100%;
+  min-height: 40px;
+  box-sizing: border-box;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  font: inherit;
+  font-size: 13.5px;
+}
+
+.ask-submit-btn {
+  align-self: flex-end;
 }
 
 /* Permission Approval Card */

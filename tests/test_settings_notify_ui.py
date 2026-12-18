@@ -91,7 +91,7 @@ const state = {
         notify_on_failure: true,
         notify_on_attention: true,
         notify_only_when_away: true,
-        notify_title: 'Antigravity',
+        notify_title: 'OpenCode',
       },
       notify_services: [
         {
@@ -107,8 +107,7 @@ const state = {
           description: '',
         },
       ],
-      agy: {},
-      remote: {},
+      opencode: {},
       conversations: {},
       errors: {},
     },

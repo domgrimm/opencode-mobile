@@ -1045,7 +1045,7 @@
         if (msg.ok && (msg.action === "app_toggle" || msg.action === "app_sync_mcp") && typeof msg.message === "string" && msg.message.includes("Restart OpenCode")) {
           state.settings.mcpChanged = true;
         }
-        if (!msg.ok && msg.action === "agy") state.settings.agyChanged = false;
+        if (!msg.ok && msg.action === "opencode") state.settings.agyChanged = false;
         state.settings.notice = { ok: Boolean(msg.ok), text: msg.message || (msg.ok ? "Saved" : "Something went wrong") };
         if (msg.ok && msg.action === "logout") {
           state.authRequired = true;
@@ -2364,7 +2364,7 @@
   }
 
   function findActiveAskQuestion() {
-    if (state.isRunning || !state.sessionId || !state.waitingSessionIds.includes(state.sessionId)) {
+    if (!state.sessionId || !state.waitingSessionIds.includes(state.sessionId)) {
       return null;
     }
     for (let i = state.timeline.length - 1; i >= 0; i--) {
@@ -2373,62 +2373,149 @@
       if (
         it.type === "tool_call" &&
         String(it.name || "").toLowerCase().includes("ask_question") &&
+        it.status !== "completed" &&
+        it.status !== "failed" &&
         it.args &&
         Array.isArray(it.args.questions) &&
         it.args.questions.length
       ) {
-        return it.args.questions;
+        const formId = String(it.formId || it.args.formId || "").trim();
+        if (!formId) continue;
+        return { formId, questions: it.args.questions };
       }
     }
     return null;
   }
 
-  function renderAskQuestionCard(questions) {
+  function renderAskQuestionCard({ formId, questions }) {
     const card = document.createElement("div");
     card.className = "ask-options-card";
     const singleQuestion = questions.length === 1;
+    const answers = {};
+
+    const sendAnswers = (answer) => {
+      sendWS({ type: "respond_form", formId, answer });
+    };
+
+    const isAnswered = (value) =>
+      Array.isArray(value)
+        ? value.length > 0
+        : value !== undefined && value !== null && String(value).trim().length > 0;
+
+    const sendButton = document.createElement("button");
+    sendButton.type = "button";
+    sendButton.className = "secondary-btn compact ask-submit-btn";
+    sendButton.textContent = "Send answer";
+    sendButton.disabled = true;
+
+    const collectAnswers = () => {
+      const out = {};
+      for (let i = 0; i < questions.length; i++) {
+        const key = `q${i}`;
+        if (!isAnswered(answers[key])) return null;
+        out[key] = answers[key];
+      }
+      return out;
+    };
+    const updateSendButton = () => {
+      sendButton.disabled = !collectAnswers();
+    };
+    sendButton.addEventListener("click", () => {
+      const answer = collectAnswers();
+      if (answer) sendAnswers(answer);
+    });
+
+    let needsSendButton = false;
+    let lastTextInput = null;
 
     questions.forEach((q, qIdx) => {
+      const key = `q${qIdx}`;
       const opts = Array.isArray(q.options) ? q.options : [];
-      if (!opts.length) return;
       const isMulti = Boolean(q.is_multi_select);
-
       const block = document.createElement("div");
       block.className = "ask-question-block";
 
       const hdr = document.createElement("div");
       hdr.className = "ask-question-label";
       hdr.textContent = singleQuestion
-        ? "Choose an option:"
-        : `Q${qIdx + 1}: ${q.question || "Choose an option"}`;
+        ? opts.length
+          ? "Choose an option:"
+          : q.question || "Type your answer:"
+        : `Q${qIdx + 1}: ${q.question || (opts.length ? "Choose an option" : "Type your answer")}`;
       block.appendChild(hdr);
 
-      const btnWrap = document.createElement("div");
-      btnWrap.className = "ask-options-list";
-      opts.forEach((optText) => {
-        const label = String(optText || "");
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.className =
-          "ask-option-btn" + (label.toLowerCase().startsWith("(recommended)") ? " recommended" : "");
-        btn.textContent = label;
-        btn.addEventListener("click", () => {
-          if (singleQuestion && !isMulti) {
-            els.promptInput.value = label;
-            submitPrompt();
-          } else {
-            const cur = els.promptInput.value.trim();
-            els.promptInput.value = cur ? `${cur}\n${label}` : label;
-            els.promptInput.focus();
-            autoResizeInput();
-            updateSendEnabled();
+      if (opts.length) {
+        const btnWrap = document.createElement("div");
+        btnWrap.className = "ask-options-list";
+        const buttons = [];
+        opts.forEach((optText) => {
+          const label = String(optText || "");
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className =
+            "ask-option-btn" + (label.toLowerCase().startsWith("(recommended)") ? " recommended" : "");
+          btn.textContent = label;
+          btn.setAttribute("aria-pressed", "false");
+          btn.addEventListener("click", () => {
+            if (singleQuestion && !isMulti) {
+              sendAnswers({ [key]: label });
+              return;
+            }
+            if (isMulti) {
+              const current = Array.isArray(answers[key]) ? answers[key].slice() : [];
+              const at = current.indexOf(label);
+              if (at >= 0) current.splice(at, 1);
+              else current.push(label);
+              answers[key] = current;
+              buttons.forEach((b) => {
+                const selected = current.includes(b.dataset.label || "");
+                b.classList.toggle("selected", selected);
+                b.setAttribute("aria-pressed", selected ? "true" : "false");
+              });
+            } else {
+              answers[key] = label;
+              buttons.forEach((b) => {
+                const selected = b.dataset.label === label;
+                b.classList.toggle("selected", selected);
+                b.setAttribute("aria-pressed", selected ? "true" : "false");
+              });
+            }
+            updateSendButton();
+          });
+          btn.dataset.label = label;
+          buttons.push(btn);
+          btnWrap.appendChild(btn);
+        });
+        block.appendChild(btnWrap);
+        needsSendButton = true;
+      } else {
+        needsSendButton = true;
+        const input = document.createElement("input");
+        input.type = "text";
+        input.className = "ask-free-input";
+        input.placeholder = q.question || "Type your answer";
+        input.setAttribute("aria-label", q.question || `Answer question ${qIdx + 1}`);
+        input.addEventListener("input", () => {
+          answers[key] = input.value;
+          updateSendButton();
+        });
+        input.addEventListener("keydown", (e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            const answer = collectAnswers();
+            if (answer) sendAnswers(answer);
           }
         });
-        btnWrap.appendChild(btn);
-      });
-      block.appendChild(btnWrap);
+        block.appendChild(input);
+        lastTextInput = input;
+      }
       card.appendChild(block);
     });
+
+    if (needsSendButton) {
+      card.appendChild(sendButton);
+      if (lastTextInput && singleQuestion) lastTextInput.focus();
+    }
     return card;
   }
 

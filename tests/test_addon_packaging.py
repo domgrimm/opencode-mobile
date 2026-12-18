@@ -273,15 +273,34 @@ class TestAddonPackaging(unittest.TestCase):
         sys.path.insert(0, str(ADDON / "app"))
         import settings_manager  # noqa: E402
 
-        all_rules: list[str] = []
+        allowed_actions = {
+            "read",
+            "edit",
+            "shell",
+            "glob",
+            "grep",
+            "webfetch",
+            "websearch",
+            "skill",
+            "subagent",
+            "question",
+            "external_directory",
+            "ha_api",
+            "ha_supervisor",
+            "opencode_list_mcp_resources",
+            "opencode_read_mcp_resource",
+        }
+        all_rules: list[tuple[str, str, str]] = []
         for p in presets:
             self.assertTrue(p.get("label"))
             self.assertTrue(p.get("desc"))
             self.assertTrue(p.get("rules"))
-            validated = settings_manager._validate_rules(p["rules"])
+            validated = settings_manager._validate_permission_rules(p["rules"])
             self.assertEqual(validated, p["rules"])
-            all_rules.extend(p["rules"])
-            self.assertFalse(all(r in [] for r in p["rules"]))
+            for rule in validated:
+                self.assertIn(rule["action"], allowed_actions)
+                self.assertEqual(rule["effect"], "allow")
+                all_rules.append((rule["action"], rule["resource"], rule["effect"]))
 
         self.assertEqual(len(all_rules), len(set(all_rules)))
 

@@ -1,0 +1,509 @@
+"""OpenCode settings UI and quick-reply form tests."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SETTINGS_JS = ROOT / "opencode-mobile" / "app" / "static" / "js" / "settings.js"
+APP_JS = ROOT / "opencode-mobile" / "app" / "static" / "app.js"
+
+
+SETTINGS_NODE = r"""
+const assert = require('assert');
+const fs = require('fs');
+
+class FakeNode {}
+class FakeElement extends FakeNode {
+  constructor(tag) {
+    super();
+    this.tagName = String(tag || '').toUpperCase();
+    this.children = [];
+    this.attributes = {};
+    this.listeners = {};
+    this.className = '';
+    this.textContent = '';
+    this.innerHTML = '';
+    this.value = '';
+    this.disabled = false;
+    this.dataset = {};
+    this.classList = {
+      add() {},
+      remove() {},
+      toggle() {},
+    };
+  }
+  setAttribute(k, v) { this.attributes[k] = String(v); }
+  getAttribute(k) { return this.attributes[k]; }
+  addEventListener(evt, fn) {
+    if (!this.listeners[evt]) this.listeners[evt] = [];
+    this.listeners[evt].push(fn);
+  }
+  trigger(evt, extra = {}) {
+    for (const fn of (this.listeners[evt] || [])) {
+      fn({ target: this, preventDefault() {}, ...extra });
+    }
+  }
+  append(...nodes) {
+    for (const n of nodes) {
+      if (n !== null && n !== undefined && n !== false) this.children.push(n);
+    }
+  }
+  replaceChildren(...nodes) {
+    this.children = [];
+    this.append(...nodes);
+  }
+  appendChild(n) { this.children.push(n); return n; }
+  querySelectorAll() { return []; }
+}
+
+function findAll(root, pred, out = []) {
+  if (!root || typeof root !== 'object') return out;
+  if (pred(root)) out.push(root);
+  for (const c of (root.children || [])) findAll(c, pred, out);
+  return out;
+}
+
+function textOf(node) {
+  if (node === null || node === undefined) return '';
+  if (typeof node !== 'object') return String(node);
+  let out = node.textContent ? String(node.textContent) : '';
+  for (const c of (node.children || [])) out += ' ' + textOf(c);
+  return out;
+}
+
+function bodyText(root) {
+  return textOf(root).replace(/\s+/g, ' ').trim();
+}
+
+function buttonByText(root, text) {
+  return findAll(root, (el) => el.tagName === 'BUTTON' && textOf(el).trim() === text)[0];
+}
+
+function switchByLabel(root, label) {
+  return findAll(
+    root,
+    (el) => el.attributes && el.attributes.role === 'switch' && el.attributes['aria-label'] === label
+  )[0];
+}
+
+global.Node = FakeNode;
+global.window = {};
+global.document = {
+  createElement: (tag) => new FakeElement(tag),
+  createDocumentFragment: () => new FakeElement('#fragment'),
+  createTextNode: (text) => ({ textContent: String(text) }),
+};
+
+eval(fs.readFileSync(__SETTINGS_JS__, 'utf8'));
+
+function makeController(state) {
+  const sent = [];
+  const settingsBody = new FakeElement('div');
+  const settingsTitle = new FakeElement('h1');
+  const els = new Proxy(
+    { settingsBody, settingsTitle },
+    {
+      get(target, prop) {
+        if (!target[prop]) target[prop] = new FakeElement('div');
+        return target[prop];
+      },
+    }
+  );
+  const ctrl = window.AgSettings.createSettingsController({
+    els,
+    state,
+    sendWS: (msg) => sent.push(msg),
+    showToast: () => {},
+    closeDrawer: () => {},
+    openTerminalView: () => {},
+    renderHelpModal: () => {},
+    runLocalSlashCommand: () => {},
+    openProvidersModal: () => {},
+    startGoogleLogin: () => {},
+    formatResetTime: () => '',
+    contextPercent: () => 0,
+    getSessionControls: () => state._sessionControls || {},
+    setSessionModel: () => {},
+    setSessionEffort: () => {},
+    setSessionMode: () => {},
+    chooseModel: () => {},
+    themes: {
+      UI_THEMES: [],
+      activeUiTheme: () => ({ id: 'default', name: 'Default' }),
+      getThemePreference: () => 'auto',
+      getUiThemeId: () => 'default',
+      setThemePreference: () => {},
+    },
+    onSelectUiTheme: () => {},
+    voice: { setEnabled() {}, setLang() {} },
+    voiceApi: {
+      VOICE_LANG_OPTIONS: [],
+      isVoiceInputSupported: () => false,
+      getVoiceInputEnabled: () => false,
+      getVoiceLangPreference: () => 'auto',
+      getEffectiveVoiceLang: () => 'en-US',
+    },
+  });
+  return { ctrl, sent, settingsBody };
+}
+
+function baseState(page, data, extra = {}) {
+  return {
+    isAdmin: true,
+    authRequired: false,
+    workingDir: '/homeassistant',
+    ...extra,
+    settings: {
+      page,
+      busy: {},
+      usage: null,
+      usageLoading: false,
+      data: {
+        opencode: {},
+        addon: { available: true },
+        apps: [],
+        mcp: [],
+        plugins: [],
+        skills: [],
+        commands: [],
+        conversations: { count: 0, size: '' },
+        usage: {},
+        stats: {},
+        harness: { installed: true, pluginPath: '/data/.config/opencode/plugins/ha-harness' },
+        model_restrictions: {},
+        errors: {},
+        ...data,
+      },
+    },
+  };
+}
+
+// --- Permissions page: rule objects, presets off by default, add/remove ---
+{
+  const existing = { action: 'shell', resource: 'ha core check *', effect: 'allow' };
+  const state = baseState('permissions', {
+    opencode: { permissions: [existing] },
+    addon: { available: true, allow_full_auto: true, working_directory: '/homeassistant' },
+  });
+  const { ctrl, sent, settingsBody } = makeController(state);
+  ctrl.renderSettings();
+  const text = bodyText(settingsBody);
+  assert(text.includes('shell: ha core check * → allow'), text);
+  assert(text.includes('The add-on always asks before commands and edits unless a rule here allows them; some guardrails cannot be overridden.'), text);
+  assert(text.includes('Auto mode is enabled in the Home Assistant app configuration by allow_full_auto.'), text);
+  for (const removed of ['Terminal sandbox', 'Extra directories', 'Trusted workspaces', 'Access outside workspace', 'Offer Turbo']) {
+    assert(!text.includes(removed), removed);
+  }
+
+  const preset = switchByLabel(settingsBody, 'Read files in workspace');
+  assert(preset, 'read preset missing');
+  assert.strictEqual(preset.attributes['aria-checked'], 'false');
+  preset.trigger('click');
+  let msg = sent[sent.length - 1];
+  assert.strictEqual(msg.type, 'settings_update');
+  assert.strictEqual(msg.scope, 'opencode');
+  assert.deepStrictEqual(msg.patch.permissions, [
+    existing,
+    { action: 'read', resource: '/homeassistant/*', effect: 'allow' },
+  ]);
+
+  const actionSelect = findAll(settingsBody, (el) => el.attributes && el.attributes.id === 'set-rule-action')[0];
+  const effectSelect = findAll(settingsBody, (el) => el.attributes && el.attributes.id === 'set-rule-effect')[0];
+  assert(actionSelect && effectSelect, 'rule form selects missing');
+  const actionValues = actionSelect.children.map((o) => o.value);
+  assert(actionValues.includes('shell') && actionValues.includes('ha_api') && actionValues.includes('opencode_read_mcp_resource'));
+  actionSelect.value = 'webfetch';
+  actionSelect.trigger('change');
+  effectSelect.value = 'deny';
+  effectSelect.trigger('change');
+  const resourceInput = findAll(settingsBody, (el) => el.attributes && el.attributes.id === 'set-rule-resource')[0];
+  resourceInput.value = 'https://example.com/*';
+  resourceInput.trigger('input');
+  buttonByText(settingsBody, 'Add rule').trigger('click');
+  msg = sent[sent.length - 1];
+  assert.deepStrictEqual(msg.patch.permissions, [
+    existing,
+    { action: 'read', resource: '/homeassistant/*', effect: 'allow' },
+    { action: 'webfetch', resource: 'https://example.com/*', effect: 'deny' },
+  ]);
+
+  const removeBtn = findAll(settingsBody, (el) => el.tagName === 'BUTTON' && String(el.attributes['aria-label'] || '').startsWith('Remove rule'))[0];
+  removeBtn.trigger('click');
+  msg = sent[sent.length - 1];
+  assert.strictEqual(msg.scope, 'opencode');
+  assert.strictEqual(msg.patch.permissions.length, 2);
+}
+
+// --- Model and effort page uses provider/model#variant for opencode.model ---
+{
+  const state = baseState('session', { opencode: { model: '' } });
+  state._sessionControls = {
+    activeModel: { name: 'Stub Text' },
+    activeThink: { name: 'High' },
+    activeMode: { name: 'ha-safe' },
+    modeOptions: [{ value: 'ha-safe', name: 'ha-safe', description: '' }],
+    effectiveMode: 'ha-safe',
+    currentModelId: 'stub/text',
+    currentEffort: 'high',
+    modelChoices: [{ id: 'stub/text', name: 'Stub Text', providerName: 'Stub', variants: ['low', 'high'] }],
+    effortOptions: [{ value: 'high', name: 'High' }],
+    isTurboActive: false,
+  };
+  const { ctrl, sent, settingsBody } = makeController(state);
+  ctrl.renderSettings();
+  buttonByText(settingsBody, 'Use this model for new chats').trigger('click');
+  assert.deepStrictEqual(sent[sent.length - 1], {
+    type: 'settings_update',
+    scope: 'opencode',
+    patch: { model: 'stub/text#high' },
+  });
+  assert.strictEqual(state.settings.data.opencode.model, 'stub/text#high');
+  const reset = buttonByText(settingsBody, 'Reset default');
+  assert(reset, 'reset button missing after setting default');
+  reset.trigger('click');
+  assert.deepStrictEqual(sent[sent.length - 1], {
+    type: 'settings_update',
+    scope: 'opencode',
+    patch: { model: '' },
+  });
+}
+
+// --- Integrations page uses real snapshot sections and removes unsupported controls ---
+{
+  const state = baseState('integrations', {
+    mcp: [{ name: 'home-assistant', status: 'connected', enabled: true, target: 'Home Assistant' }],
+    plugins: [{ name: 'ha-harness', status: 'active', enabled: true, source: '/data/plugin.ts' }],
+    skills: [{ name: 'ha-automations', description: 'Build automations' }],
+    commands: [{ name: 'review', description: 'Review code' }],
+  });
+  const { ctrl, settingsBody } = makeController(state);
+  ctrl.renderSettings();
+  const text = bodyText(settingsBody);
+  for (const needle of ['home-assistant', 'ha-harness', 'ha-automations', 'Build automations', 'review', 'Review code', 'Bundled plugin', 'Installed', '/data/.config/opencode/plugins/ha-harness']) {
+    assert(text.includes(needle), needle);
+  }
+  for (const removed of ['Install from a folder', 'Uninstall', 'Hooks', 'hooks.json', 'gemini']) {
+    assert(!text.includes(removed), removed);
+  }
+}
+
+// --- Account page renders snapshot usage/stats and real add-on fields ---
+{
+  const state = baseState('account', {
+    addon: { available: true, opencode_auto_update: false },
+    usage: { go: { rolling: { percent: 25 } } },
+    stats: { sessions: 2, prompts: 3, cost: 1.5 },
+    conversations: { count: 3, size: '' },
+  });
+  const { ctrl, settingsBody } = makeController(state);
+  ctrl.renderSettings();
+  const text = bodyText(settingsBody);
+  for (const needle of ['rolling', 'percent', '25', 'sessions', '2', 'prompts', '3', 'cost', '1.5']) {
+    assert(text.includes(needle), needle);
+  }
+  for (const removed of ['Remote control', 'Terminal colour scheme', 'colorScheme']) {
+    assert(!text.includes(removed), removed);
+  }
+  const autoToggle = switchByLabel(settingsBody, 'Update on add-on start');
+  assert(autoToggle);
+  assert.strictEqual(autoToggle.attributes['aria-checked'], 'false');
+}
+
+console.log('ok');
+"""
+
+
+QUICK_REPLY_NODE = r"""
+const assert = require('assert');
+const fs = require('fs');
+
+class El {
+  constructor(tag) {
+    this.tagName = String(tag || '').toUpperCase();
+    this.children = [];
+    this.attributes = {};
+    this.listeners = {};
+    this.className = '';
+    this.textContent = '';
+    this.value = '';
+    this.disabled = false;
+    this.dataset = {};
+    const classes = new Set();
+    this.classList = {
+      toggle: (name, on) => {
+        if (on === undefined) {
+          if (classes.has(name)) classes.delete(name);
+          else classes.add(name);
+        } else if (on) classes.add(name);
+        else classes.delete(name);
+      },
+      add: (name) => classes.add(name),
+      remove: (name) => classes.delete(name),
+      contains: (name) => classes.has(name),
+    };
+  }
+  setAttribute(k, v) { this.attributes[k] = String(v); }
+  getAttribute(k) { return this.attributes[k]; }
+  addEventListener(evt, fn) {
+    if (!this.listeners[evt]) this.listeners[evt] = [];
+    this.listeners[evt].push(fn);
+  }
+  trigger(evt, extra = {}) {
+    for (const fn of (this.listeners[evt] || [])) {
+      fn({ target: this, preventDefault() {}, ...extra });
+    }
+  }
+  appendChild(n) { this.children.push(n); return n; }
+  focus() {}
+}
+
+function findAll(root, pred, out = []) {
+  if (!root || typeof root !== 'object') return out;
+  if (pred(root)) out.push(root);
+  for (const c of (root.children || [])) findAll(c, pred, out);
+  return out;
+}
+
+const src = fs.readFileSync(__APP_JS__, 'utf8');
+const start = src.indexOf('function findActiveAskQuestion()');
+const end = src.indexOf('\n  function renderToolGroup', start);
+assert(start >= 0 && end > start, 'quick reply functions not found');
+const slice = src.slice(start, end);
+
+const state = { sessionId: 's1', isRunning: true, waitingSessionIds: ['s1'], timeline: [] };
+const sent = [];
+const els = { promptInput: { value: '' } };
+function sendWS(msg) { sent.push(msg); return true; }
+global.document = { createElement: (tag) => new El(tag) };
+
+eval(slice);
+
+// The card must be found while the turn is still running.
+state.timeline = [{
+  type: 'tool_call',
+  name: 'ask_question',
+  status: 'in_progress',
+  formId: 'frm_1',
+  args: { formId: 'frm_1', questions: [{ question: 'Which color?', options: ['Red', 'Blue'] }] },
+}];
+const active = findActiveAskQuestion();
+assert(active);
+assert.strictEqual(active.formId, 'frm_1');
+
+// Single-choice quick reply sends respond_form, not a prompt.
+const single = renderAskQuestionCard(active);
+const red = findAll(single, (el) => el.tagName === 'BUTTON' && el.textContent === 'Red')[0];
+assert(red);
+red.trigger('click');
+assert.deepStrictEqual(sent[sent.length - 1], {
+  type: 'respond_form',
+  formId: 'frm_1',
+  answer: { q0: 'Red' },
+});
+assert.strictEqual(state.timeline.length, 1);
+
+// Multi-question answers are keyed q0, q1 and sent together.
+const multi = renderAskQuestionCard({
+  formId: 'frm_2',
+  questions: [
+    { question: 'Color', options: ['Red', 'Blue'] },
+    { question: 'Size', options: ['S', 'M'] },
+  ],
+});
+const send = findAll(multi, (el) => el.tagName === 'BUTTON' && el.textContent === 'Send answer')[0];
+assert(send && send.disabled);
+findAll(multi, (el) => el.tagName === 'BUTTON' && el.textContent === 'Red')[0].trigger('click');
+findAll(multi, (el) => el.tagName === 'BUTTON' && el.textContent === 'M')[0].trigger('click');
+assert.strictEqual(send.disabled, false);
+send.trigger('click');
+assert.deepStrictEqual(sent[sent.length - 1], {
+  type: 'respond_form',
+  formId: 'frm_2',
+  answer: { q0: 'Red', q1: 'M' },
+});
+
+// Free-text answer is sent as a string under q0.
+const free = renderAskQuestionCard({
+  formId: 'frm_3',
+  questions: [{ question: 'Name?' }],
+});
+const input = findAll(free, (el) => el.tagName === 'INPUT')[0];
+assert(input);
+input.value = 'Pantry';
+input.trigger('input');
+const freeSend = findAll(free, (el) => el.tagName === 'BUTTON' && el.textContent === 'Send answer')[0];
+assert.strictEqual(freeSend.disabled, false);
+freeSend.trigger('click');
+assert.deepStrictEqual(sent[sent.length - 1], {
+  type: 'respond_form',
+  formId: 'frm_3',
+  answer: { q0: 'Pantry' },
+});
+
+// Multi-select answers are sent as an array.
+const multiSelect = renderAskQuestionCard({
+  formId: 'frm_4',
+  questions: [{ question: 'Pick', options: ['A', 'B'], is_multi_select: true }],
+});
+findAll(multiSelect, (el) => el.tagName === 'BUTTON' && el.textContent === 'A')[0].trigger('click');
+findAll(multiSelect, (el) => el.tagName === 'BUTTON' && el.textContent === 'B')[0].trigger('click');
+findAll(multiSelect, (el) => el.tagName === 'BUTTON' && el.textContent === 'Send answer')[0].trigger('click');
+assert.deepStrictEqual(sent[sent.length - 1], {
+  type: 'respond_form',
+  formId: 'frm_4',
+  answer: { q0: ['A', 'B'] },
+});
+
+// Completed ask cards are not active.
+state.timeline[0].status = 'completed';
+assert.strictEqual(findActiveAskQuestion(), null);
+
+console.log('ok');
+"""
+
+
+class SettingsOcTests(unittest.TestCase):
+    def test_settings_ui_uses_opencode_scope_rules_and_snapshot_sections(self) -> None:
+        script = SETTINGS_NODE.replace("__SETTINGS_JS__", json.dumps(str(SETTINGS_JS)))
+        out = subprocess.check_output(["node", "-e", script], text=True, timeout=30)
+        self.assertEqual(out.strip(), "ok")
+
+    def test_quick_replies_show_mid_turn_and_send_respond_form(self) -> None:
+        script = QUICK_REPLY_NODE.replace("__APP_JS__", json.dumps(str(APP_JS)))
+        out = subprocess.check_output(["node", "-e", script], text=True, timeout=30)
+        self.assertEqual(out.strip(), "ok")
+
+    def test_no_legacy_settings_wire_names_or_visible_branding(self) -> None:
+        settings = SETTINGS_JS.read_text(encoding="utf-8")
+        app = APP_JS.read_text(encoding="utf-8")
+        for needle in (
+            "d.agy",
+            'scope: "agy"',
+            'msg.action === "agy"',
+            "permissionsAllow",
+            "additionalDirectories",
+            "trustedWorkspaces",
+            "allowNonWorkspaceAccess",
+            "enableTerminalSandbox",
+            "allow_turbo_mode",
+            "enable_ha_mcp",
+            "agy_auto_update",
+            "d.remote",
+            "remote_start",
+            "remote_stop",
+            "colorScheme",
+            "Antigravity",
+        ):
+            self.assertNotIn(needle, settings)
+        self.assertNotIn("Antigravity", app)
+        self.assertIn('scope: "opencode"', settings)
+        self.assertIn('type: "respond_form"', app)
+        self.assertIn("formId", app)
+
+
+if __name__ == "__main__":
+    unittest.main()

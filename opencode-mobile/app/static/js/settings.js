@@ -17,40 +17,57 @@
   const MODE_DESCRIPTIONS = {
     default: "Asks before every file edit and command.",
     "accept-edits": "Approves workspace file edits; still asks before commands and MCP calls.",
-    auto: "Approves edits and safe commands; asks before irreversible actions.",
+    auto: "Approves edits and runs commands without asking.",
     plan: "Reads only and proposes a plan before changing anything.",
-    turbo: "Skips every permission prompt (--dangerously-skip-permissions).",
   };
 
-  const RULE_TYPES = ["command", "read_file", "write_file", "read_url", "mcp"];
+  const PERMISSION_ACTIONS = [
+    "read",
+    "edit",
+    "shell",
+    "glob",
+    "grep",
+    "webfetch",
+    "websearch",
+    "skill",
+    "subagent",
+    "question",
+    "external_directory",
+    "ha_api",
+    "ha_supervisor",
+    "opencode_list_mcp_resources",
+    "opencode_read_mcp_resource",
+  ];
+  const PERMISSION_EFFECTS = ["allow", "ask", "deny"];
   const PERMISSION_PRESETS = [
     {
       id: "read_ha",
       label: "Read files in workspace",
       desc: "Read YAML, logs, and config in /homeassistant without asking.",
-      rules: ["read_file(/homeassistant)"],
+      rules: [{ action: "read", resource: "/homeassistant/*", effect: "allow" }],
     },
     {
       id: "write_ha",
       label: "Edit files in workspace",
       desc: "Create and edit files in /homeassistant (YAML backups still run).",
-      rules: ["write_file(/homeassistant)"],
+      rules: [{ action: "edit", resource: "/homeassistant/*", effect: "allow" }],
     },
     {
       id: "ha_read",
       label: "Read-only Home Assistant queries",
-      desc: "Check states, logs, templates, dashboards, and config (ha-api / ha).",
+      desc: "Check states, logs, templates, dashboards, and config (ha_api / ha-api / ha).",
       rules: [
-        "command(ha-api states)",
-        "command(ha-api state)",
-        "command(ha-api services)",
-        "command(ha-api logs)",
-        "command(ha-api check)",
-        "command(ha-api template)",
-        "command(ha-api cache)",
-        "command(ha-api dashboards)",
-        "command(ha core check)",
-        "read_file(/tmp/ha_entity_cache.tsv)",
+        { action: "ha_api", resource: "GET /api/*", effect: "allow" },
+        { action: "shell", resource: "ha-api states *", effect: "allow" },
+        { action: "shell", resource: "ha-api state *", effect: "allow" },
+        { action: "shell", resource: "ha-api services *", effect: "allow" },
+        { action: "shell", resource: "ha-api logs *", effect: "allow" },
+        { action: "shell", resource: "ha-api check *", effect: "allow" },
+        { action: "shell", resource: "ha-api template *", effect: "allow" },
+        { action: "shell", resource: "ha-api cache *", effect: "allow" },
+        { action: "shell", resource: "ha-api dashboards *", effect: "allow" },
+        { action: "shell", resource: "ha core check *", effect: "allow" },
+        { action: "read", resource: "/tmp/ha_entity_cache.tsv", effect: "allow" },
       ],
     },
     {
@@ -58,10 +75,11 @@
       label: "Device control & reloads",
       desc: "Toggle entities, call HA services, and hot-reload YAML (ha-api).",
       rules: [
-        "command(ha-api toggle)",
-        "command(ha-api quick-call)",
-        "command(ha-api call)",
-        "command(ha-api reload)",
+        { action: "ha_api", resource: "POST /api/*", effect: "allow" },
+        { action: "shell", resource: "ha-api toggle *", effect: "allow" },
+        { action: "shell", resource: "ha-api quick-call *", effect: "allow" },
+        { action: "shell", resource: "ha-api call *", effect: "allow" },
+        { action: "shell", resource: "ha-api reload *", effect: "allow" },
       ],
     },
     {
@@ -69,20 +87,23 @@
       label: "Read-only shell inspection",
       desc: "List files, search YAML, and lint syntax (ls, cat, head, tail, grep, rg, yamllint).",
       rules: [
-        "command(ls)",
-        "command(cat)",
-        "command(head)",
-        "command(tail)",
-        "command(grep)",
-        "command(rg)",
-        "command(yamllint)",
+        { action: "shell", resource: "ls *", effect: "allow" },
+        { action: "shell", resource: "cat *", effect: "allow" },
+        { action: "shell", resource: "head *", effect: "allow" },
+        { action: "shell", resource: "tail *", effect: "allow" },
+        { action: "shell", resource: "grep *", effect: "allow" },
+        { action: "shell", resource: "rg *", effect: "allow" },
+        { action: "shell", resource: "yamllint *", effect: "allow" },
       ],
     },
     {
       id: "ha_mcp",
       label: "Home Assistant MCP tools",
-      desc: "Run built-in Home Assistant MCP server tools without asking.",
-      rules: ["mcp(home-assistant/*)"],
+      desc: "List and read Home Assistant MCP resources without asking.",
+      rules: [
+        { action: "opencode_list_mcp_resources", resource: "home-assistant/*", effect: "allow" },
+        { action: "opencode_read_mcp_resource", resource: "home-assistant/*", effect: "allow" },
+      ],
     },
   ];
   const CHEVRON =
@@ -196,12 +217,12 @@
         return;
       }
       const d = sData();
-      if (d.agy) Object.assign(d.agy, patch);
+      if (d.opencode) Object.assign(d.opencode, patch);
       const keys = Object.keys(patch || {});
       if (keys.some((k) => k !== "model")) {
         state.settings.agyChanged = true;
       }
-      sendWS({ type: "settings_update", scope: "agy", patch });
+      sendWS({ type: "settings_update", scope: "opencode", patch });
       renderSettings();
     }
 
@@ -459,37 +480,6 @@
       return h("label", { class: "set-field-label", for: "set-" + forKey }, text, key ? h("span", { class: "set-key", text: key }) : null);
     }
 
-    function pathListEditor(field, list, addPlaceholder, removeLabel) {
-      const rows = list.map((path) =>
-        h(
-          "div",
-          { class: "set-row set-list-row" },
-          h("span", { class: "set-mono-text", text: path }),
-          iconBtn(`${removeLabel} ${path}`, () => agyUpdate({ [field]: list.filter((x) => x !== path) }))
-        )
-      );
-      const add = () => {
-        const v = takeDraft(field);
-        if (!v) return;
-        if (!v.startsWith("/")) {
-          state.settings.notice = { ok: false, text: "Use an absolute path, starting with /" };
-          renderSettings();
-          return;
-        }
-        agyUpdate({ [field]: [...list, v] });
-      };
-      rows.push(
-        h(
-          "div",
-          { class: "set-row set-add-row" },
-          draftInput(field, { placeholder: addPlaceholder, onEnter: add }),
-          btn("Add", add)
-        )
-      );
-      if (!list.length) rows.unshift(h("div", { class: "set-row set-empty", text: "None yet." }));
-      return setGroup(rows);
-    }
-
     function noticeBlock() {
       const out = [];
       const n = state.settings.notice;
@@ -651,7 +641,7 @@
 
     function renderSettingsIndex() {
       const d = sData();
-      const agy = d.agy || {};
+      const opencode = d.opencode || {};
       const addon = d.addon || {};
       const c = getSessionControls();
       const pct = contextPercent();
@@ -680,53 +670,42 @@
       );
 
       const allowedList = Array.isArray(addon.allowed_non_admin_users) ? addon.allowed_non_admin_users : [];
-      const modeOptions = ["default", "accept-edits", "auto", "plan"].concat(
-        addon.allow_turbo_mode && !readOnlyNonAdmin ? ["turbo"] : []
-      );
+      const modeOptions = ["default", "accept-edits", "auto", "plan"];
 
       return [
         status,
         readOnlyNonAdmin
-          ? setNote("Signed in as a non-admin Home Assistant user. Add-on options, settings updates, Turbo mode, provider connections, and Terminal access require an administrator.")
+          ? setNote("Signed in as a non-admin Home Assistant user. Add-on options, settings updates, provider connections, and Terminal access require an administrator.")
           : null,
         loadingNote(),
         setHeader("This chat", "session/set_config_option"),
         setGroup(
           linkRow("Model", c.activeModel ? c.activeModel.name : "—", "session"),
           linkRow("Effort", c.activeThink ? c.activeThink.name : "—", "session"),
-          linkRow("Mode", c.isTurboActive ? "Turbo" : c.activeMode ? c.activeMode.name : "—", "session"),
+          linkRow("Mode", c.activeMode ? c.activeMode.name : "—", "session"),
           contextRow(pct)
         ),
 
-        setHeader("Agent defaults", "settings.json"),
+        setHeader("OpenCode defaults", "opencode.json"),
         setGroup(
-          linkRow("Default model", agy.model || "OpenCode default", "session", "model"),
-          toggleRow("Fast responses", "runningLightSpeed", agy.runningLightSpeed === "fast", (on) =>
-            agyUpdate({ runningLightSpeed: on ? "fast" : "" }), { disabled: readOnlyNonAdmin }
-          ),
-          toggleRow("Access outside workspace", "allowNonWorkspaceAccess", Boolean(agy.allowNonWorkspaceAccess), (on) =>
-            agyUpdate({ allowNonWorkspaceAccess: on }), { disabled: readOnlyNonAdmin }
-          ),
-          linkRow("Working directory", addon.working_directory || state.workingDir || "/homeassistant", "permissions", "working_directory"),
-          linkRow("Extra directories", String((agy.additionalDirectories || []).length), "permissions", "additionalDirectories"),
-          linkRow("Trusted workspaces", String((agy.trustedWorkspaces || []).length), "permissions", "trustedWorkspaces")
+          linkRow("Default model", opencode.model || "OpenCode default", "session", "model"),
+          linkRow("Working directory", addon.working_directory || state.workingDir || "/homeassistant", "permissions", "working_directory")
         ),
 
-        setHeader("Permissions", "permissions.allow"),
+        setHeader("Permissions", "permissions"),
         setGroup(
-          linkRow("Allow rules", `${(agy.permissionsAllow || []).length} rules`, "permissions"),
-          valueRow("Offer Turbo in the Mode menu", addon.allow_turbo_mode ? "On · HA config" : "Off · HA config", "allow_turbo_mode"),
-          valueRow("Terminal sandbox", "Off · locked", "enableTerminalSandbox")
+          linkRow("User rules", `${(opencode.permissions || []).length} rules`, "permissions")
         ),
-        setNote("Home Assistant OS blocks the nested namespaces the sandbox needs, so the add-on keeps it off. Turbo mode is managed in Home Assistant: Settings → Apps → OpenCode Mobile → Configuration."),
+        setNote("The add-on always asks before commands and edits unless a rule here allows them; some guardrails cannot be overridden."),
 
         setHeader("Integrations"),
         setGroup(
           linkRow("Connected apps", appsOn ? `${appsOn} on · ${apps.length} installed` : apps.length ? `0 on · ${apps.length} installed` : "None", "apps"),
           linkRow("MCP servers", mcp.length ? `${mcpOn} on · ${mcp.length - mcpOn} off` : "None", "integrations"),
           linkRow("Plugins", `${(d.plugins || []).length} installed`, "integrations"),
-          linkRow("Skills", String((harness.skills || []).length), "integrations"),
-          linkRow("Hooks", String((harness.hooks || []).length), "integrations")
+          linkRow("Skills", String((d.skills || []).length), "integrations"),
+          linkRow("Commands", String((d.commands || []).length), "integrations"),
+          linkRow("Harness", harness.installed ? "Installed" : "Not installed", "integrations")
         ),
 
         setHeader("Home Assistant add-on", "options.json"),
@@ -750,7 +729,7 @@
           ),
           toggleRow("Safety and validation hooks", "enable_safety_hooks", addon.enable_safety_hooks !== false, (on) => addonUpdate({ enable_safety_hooks: on }), { disabled: addonLocked }),
           toggleRow("Back up YAML before edits", "auto_backup_before_edit", addon.auto_backup_before_edit !== false, (on) => addonUpdate({ auto_backup_before_edit: on }), { disabled: addonLocked }),
-          toggleRow("Connect Home Assistant MCP", "enable_ha_mcp", addon.enable_ha_mcp !== false, (on) => addonUpdate({ enable_ha_mcp: on }), { disabled: addonLocked }),
+          toggleRow("Connect Home Assistant MCP", "ha_mcp", addon.ha_mcp !== false, (on) => addonUpdate({ ha_mcp: on }), { disabled: addonLocked }),
           valueRow(
             "Non-admin access",
             allowedList.length ? `${allowedList.length} allowed · HA config` : "Admins only · HA config",
@@ -764,7 +743,7 @@
             ? "Add-on configuration is managed by a Home Assistant administrator in Settings → Apps → OpenCode Mobile → Configuration."
             : addonLocked
             ? "Add-on options can only be changed when this runs as a Home Assistant add-on."
-            : "Per-user chats applies immediately as UI conversation separation (not container isolation); most other add-on options take effect after restart. Non-admin allowlist, Turbo mode, and Terminal tab are managed in Home Assistant: Settings → Apps → OpenCode Mobile → Configuration."
+            : "Per-user chats applies immediately as UI conversation separation (not container isolation); most other add-on options take effect after restart. Non-admin allowlist, Auto mode (allow_full_auto), and Terminal tab are managed in Home Assistant: Settings → Apps → OpenCode Mobile → Configuration."
         ),
 
         ...(readOnlyNonAdmin ? [] : renderModelRestrictions()),
@@ -773,9 +752,8 @@
         setGroup(
           linkRow("Providers", state.authRequired ? "Not connected" : "Connected", "account"),
           linkRow("Usage", usageSummary(), "account"),
-          linkRow("CLI updates", addon.agy_auto_update === false ? "Manual" : "Automatic", "account", "agy_auto_update"),
-          linkRow("Remote control", (d.remote || {}).active ? "On" : "Off", "account"),
-          linkRow("Saved conversations", conv.count ? `${conv.count} · ${conv.size}` : "", "account"),
+          linkRow("CLI updates", addon.opencode_auto_update === false ? "Manual" : "Automatic", "account", "opencode_auto_update"),
+          linkRow("Saved conversations", conv.count ? (conv.size ? `${conv.count} · ${conv.size}` : String(conv.count)) : "", "account"),
           linkRow("Notifications", notifySummary(addon), "account", "notify_services"),
           linkRow("Voice dictation", getVoiceInputEnabled() ? (isVoiceInputSupported() ? `On · ${getEffectiveVoiceLang()}` : "Unavailable") : "Off", "account"),
           linkRow(
@@ -804,33 +782,23 @@
 
     function renderSettingsSession() {
       const c = getSessionControls();
-      const agy = sData().agy || {};
+      const opencode = sData().opencode || {};
       const models = c.modelChoices || [];
       const efforts = c.effortOptions || [];
       const currentModelId = c.currentModelId || "";
       const currentEffort = c.currentEffort || "";
-      const modeRows = c.modeOptions.map((m) =>
-        radioRow(m.name, m.description || MODE_DESCRIPTIONS[m.value] || "", m.value, m.value === c.effectiveMode, () => setSessionMode(m.value))
-      );
-      if (!state.allowTurbo || state.isAdmin === false) {
-        modeRows.push(
-          radioRow(
-            "Turbo",
-            state.isAdmin === false
-              ? "Turbo mode is restricted to Home Assistant administrators."
-              : "Skips every permission prompt. Enable allow_turbo_mode in Home Assistant: Settings → Apps → OpenCode Mobile → Configuration.",
-            "turbo",
-            false,
-            null,
-            { disabled: true }
-          )
+      const modeRows = c.modeOptions
+        .filter((m) => m.value !== "turbo")
+        .map((m) =>
+          radioRow(m.name, m.description || MODE_DESCRIPTIONS[m.value] || "", m.value, m.value === c.effectiveMode, () => setSessionMode(m.value))
         );
-      }
       const pct = contextPercent();
-      const activeName = c.activeModel ? c.activeModel.name : "";
-      const activeEffort = c.activeThink ? c.activeThink.name : "";
-      const defaultLabel = activeName ? (activeEffort ? `${activeName} (${activeEffort})` : activeName) : "";
-      const isDefault = Boolean(agy.model && defaultLabel && agy.model.toLowerCase() === defaultLabel.toLowerCase());
+      const defaultModel = currentModelId
+        ? currentEffort && currentEffort !== "default"
+          ? `${currentModelId}#${currentEffort}`
+          : currentModelId
+        : "";
+      const isDefault = Boolean(opencode.model && defaultModel && opencode.model === defaultModel);
 
       return [
         !state.acpConnected && !models.length ? setNote("These load once OpenCode is connected.") : null,
@@ -860,34 +828,36 @@
         h(
           "div",
           { class: "set-actions" },
-          btn(isDefault ? "Default for new chats" : "Use this model for new chats", () => agyUpdate({ model: defaultLabel }), {
-            disabled: !defaultLabel || isDefault,
+          btn(isDefault ? "Default for new chats" : "Use this model for new chats", () => agyUpdate({ model: defaultModel }), {
+            disabled: !defaultModel || isDefault,
           }),
-          agy.model ? btn("Reset default", () => agyUpdate({ model: "" })) : null
+          opencode.model ? btn("Reset default", () => agyUpdate({ model: "" })) : null
         ),
-        setNote(`Applies to new chats automatically. Current default: ${agy.model || "OpenCode default"}.`),
+        setNote(`Applies to new chats automatically. Current default: ${opencode.model || "OpenCode default"}.`),
       ];
     }
 
     function renderSettingsPermissions() {
       const d = sData();
-      const agy = d.agy || {};
+      const opencode = d.opencode || {};
       const addon = d.addon || {};
-      const rules = agy.permissionsAllow || [];
+      const rules = Array.isArray(opencode.permissions) ? opencode.permissions : [];
       const showAll = state.settings.showAllRules;
-      const shown = showAll ? rules : rules.slice(0, 12);
+      const shown = rules.slice(0, showAll ? rules.length : 12);
+      const ruleKey = (rule) => `${rule.action}\u0000${rule.resource}\u0000${rule.effect}`;
+      const formatRule = (rule) => `${rule.action}: ${rule.resource} → ${rule.effect}`;
 
-      const ruleRows = shown.map((rule) => {
-        const type = (rule.match(/^([a-z_]+)\(/) || [])[1] || "";
-        return h(
+      const ruleRows = shown.map((rule, index) =>
+        h(
           "div",
           { class: "set-row set-list-row" },
-          h("span", { class: "set-rule-type", text: type.replace("_file", "").replace("command", "cmd").replace("read_url", "url") }),
-          h("span", { class: "set-mono-text", text: rule }),
-          iconBtn(`Remove rule ${rule}`, () => agyUpdate({ permissionsAllow: rules.filter((r) => r !== rule) }))
-        );
-      });
-      if (!rules.length) ruleRows.push(h("div", { class: "set-row set-empty", text: "No allow rules. OpenCode asks before every tool call." }));
+          h("span", { class: "set-mono-text", text: formatRule(rule) }),
+          iconBtn(`Remove rule ${formatRule(rule)}`, () =>
+            agyUpdate({ permissions: rules.filter((_, i) => i !== index) })
+          )
+        )
+      );
+      if (!rules.length) ruleRows.push(h("div", { class: "set-row set-empty", text: "No user rules." }));
       if (rules.length > 12) {
         ruleRows.push(
           h("button", {
@@ -903,21 +873,43 @@
       }
 
       const addRule = () => {
-        const pattern = takeDraft("rule-pattern");
-        const type = settingsDrafts["rule-type"] || "command";
-        if (!pattern) return;
-        agyUpdate({ permissionsAllow: [...rules, `${type}(${pattern})`] });
+        const resource = takeDraft("rule-resource");
+        const action = settingsDrafts["rule-action"] || "shell";
+        const effect = settingsDrafts["rule-effect"] || "allow";
+        if (!resource || !PERMISSION_ACTIONS.includes(action) || !PERMISSION_EFFECTS.includes(effect)) {
+          state.settings.notice = { ok: false, text: "Enter an action, a resource and an effect." };
+          renderSettings();
+          return;
+        }
+        agyUpdate({ permissions: [...rules, { action, resource, effect }] });
       };
-      const typeSelect = h(
+      const actionSelect = h(
         "select",
         {
           class: "set-select mono",
-          "aria-label": "Rule type",
+          id: "set-rule-action",
+          "aria-label": "Rule action",
           onchange: (e) => {
-            settingsDrafts["rule-type"] = e.target.value;
+            settingsDrafts["rule-action"] = e.target.value;
           },
         },
-        RULE_TYPES.map((t) => h("option", { value: t, selected: (settingsDrafts["rule-type"] || "command") === t, text: t }))
+        PERMISSION_ACTIONS.map((a) =>
+          h("option", { value: a, selected: (settingsDrafts["rule-action"] || "shell") === a, text: a })
+        )
+      );
+      const effectSelect = h(
+        "select",
+        {
+          class: "set-select mono",
+          id: "set-rule-effect",
+          "aria-label": "Rule effect",
+          onchange: (e) => {
+            settingsDrafts["rule-effect"] = e.target.value;
+          },
+        },
+        PERMISSION_EFFECTS.map((e) =>
+          h("option", { value: e, selected: (settingsDrafts["rule-effect"] || "allow") === e, text: e })
+        )
       );
 
       const saveWorkdir = () => {
@@ -927,35 +919,53 @@
 
       const togglePreset = (preset, enable) => {
         if (enable) {
-          const next = Array.from(new Set([...rules, ...preset.rules]));
-          agyUpdate({ permissionsAllow: next });
+          const seen = new Set(rules.map(ruleKey));
+          const next = [...rules];
+          preset.rules.forEach((rule) => {
+            const key = ruleKey(rule);
+            if (!seen.has(key)) {
+              seen.add(key);
+              next.push({ ...rule });
+            }
+          });
+          agyUpdate({ permissions: next });
           return;
         }
-        const removeSet = new Set(preset.rules);
-        agyUpdate({ permissionsAllow: rules.filter((r) => !removeSet.has(r)) });
+        const removeSet = new Set(preset.rules.map(ruleKey));
+        agyUpdate({ permissions: rules.filter((r) => !removeSet.has(ruleKey(r))) });
       };
 
       const presetRows = PERMISSION_PRESETS.map((preset) => {
-        const isOn = preset.rules.every((r) => rules.includes(r));
+        const isOn = preset.rules.every((r) => rules.some((x) => ruleKey(x) === ruleKey(r)));
         return toggleRow(preset.label, null, isOn, (on) => togglePreset(preset, on), { desc: preset.desc });
       });
+
+      const fullAuto = typeof addon.allow_full_auto === "boolean" ? addon.allow_full_auto : null;
+      const safetyLine =
+        fullAuto === null
+          ? "Auto mode is enabled in the Home Assistant app configuration by allow_full_auto."
+          : `Auto mode is ${fullAuto ? "enabled" : "disabled"} in the Home Assistant app configuration by allow_full_auto.`;
 
       return [
         loadingNote(),
         setHeader("Quick presets", "default off"),
         setGroup(presetRows),
-        setNote("Toggle any preset to add or remove its rules in permissions.allow below."),
+        setNote("Toggle any preset to add or remove its rules below. Presets are off by default."),
 
-        setHeader("Allow rules", "permissions.allow"),
+        setHeader("Permission rules", "permissions"),
+        setNote("The add-on always asks before commands and edits unless a rule here allows them; some guardrails cannot be overridden."),
         setGroup(ruleRows),
         h(
           "div",
           { class: "set-form" },
-          fieldLabel("rule-pattern", "Add a rule"),
-          h("div", { class: "set-inline" }, typeSelect, draftInput("rule-pattern", { placeholder: "ha core check", onEnter: addRule })),
+          fieldLabel("rule-action", "Add a rule: action"),
+          actionSelect,
+          fieldLabel("rule-resource", "Resource"),
+          draftInput("rule-resource", { placeholder: "ha core check *", onEnter: addRule }),
+          fieldLabel("rule-effect", "Effect"),
+          effectSelect,
           btn("Add rule", addRule)
         ),
-        setNote("Rules let OpenCode run matching tools without asking. Use * as a wildcard."),
 
         setHeader("Workspace"),
         setGroup(
@@ -969,22 +979,11 @@
               draftInput("workdir", { initial: addon.working_directory || state.workingDir || "/homeassistant", disabled: !addon.available, onEnter: saveWorkdir }),
               btn("Save", saveWorkdir, { disabled: !addon.available })
             )
-          ),
-          toggleRow("Access outside workspace", "allowNonWorkspaceAccess", Boolean(agy.allowNonWorkspaceAccess), (on) => agyUpdate({ allowNonWorkspaceAccess: on }))
+          )
         ),
-
-        setHeader("Extra directories", "additionalDirectories"),
-        pathListEditor("additionalDirectories", agy.additionalDirectories || [], "/share", "Remove"),
-
-        setHeader("Trusted workspaces", "trustedWorkspaces"),
-        pathListEditor("trustedWorkspaces", agy.trustedWorkspaces || [], "/homeassistant", "Untrust"),
 
         setHeader("Safety"),
-        setGroup(
-          valueRow("Offer Turbo in the Mode menu", addon.allow_turbo_mode ? "On · HA config" : "Off · HA config", "allow_turbo_mode"),
-          valueRow("Terminal sandbox", "Off · locked", "enableTerminalSandbox")
-        ),
-        setNote("Turbo runs OpenCode with --dangerously-skip-permissions: edits, commands and MCP calls all run without a prompt. Change allow_turbo_mode in Home Assistant: Settings → Apps → OpenCode Mobile → Configuration."),
+        setNote(safetyLine),
       ];
     }
 
@@ -999,7 +998,7 @@
         h(
           "div",
           { class: "set-row" },
-          labelBlock(s.name, null, [s.type, s.target].filter(Boolean).join(" · ")),
+          labelBlock(s.name, null, [s.status || s.type, s.target, s.error].filter(Boolean).join(" · ")),
           switchEl(s.enabled, `Enable ${s.name}`, (on) => settingsAction(on ? "mcp_enable" : "mcp_disable", { name: s.name }), isBusy("mcp_enable", s.name) || isBusy("mcp_disable", s.name)),
           confirmBtn("mcp-rm:" + s.name, "Remove", () => settingsAction("mcp_remove", { name: s.name }), { cls: "danger compact", busy: isBusy("mcp_remove", s.name) })
         )
@@ -1023,22 +1022,16 @@
         h(
           "div",
           { class: "set-row" },
-          labelBlock(p.name, null, [p.version && "v" + p.version, p.source, p.description].filter(Boolean).join(" · ")),
-          switchEl(p.enabled, `Enable ${p.name}`, (on) => settingsAction(on ? "plugin_enable" : "plugin_disable", { name: p.name })),
-          confirmBtn("plugin-rm:" + p.name, "Uninstall", () => settingsAction("plugin_uninstall", { name: p.name }), { cls: "danger compact", busy: isBusy("plugin_uninstall", p.name) })
+          labelBlock(p.name, null, [p.status, p.version && "v" + p.version, p.source, p.description].filter(Boolean).join(" · "))
         )
       );
       if (!plugins.length) pluginRows.push(h("div", { class: "set-row set-empty", text: errors.plugins ? "Could not list plugins." : "No plugins installed." }));
-      const installPlugin = () => {
-        const path = takeDraft("plugin-path");
-        if (path) settingsAction("plugin_install", { path });
-      };
 
       const addon = d.addon || {};
       const apps = d.apps || [];
       const appsOn = apps.filter((a) => a.enabled).length;
-      const skills = harness.skills || [];
-      const hooks = harness.hooks || [];
+      const skills = d.skills || [];
+      const commands = d.commands || [];
 
       return [
         loadingNote(),
@@ -1066,34 +1059,27 @@
         setHeader("Plugins", "opencode plugin"),
         setGroup(pluginRows),
         errors.plugins ? setNote(errors.plugins, "error") : null,
-        h(
-          "div",
-          { class: "set-form" },
-          fieldLabel("plugin-path", "Install from a folder"),
-          h("div", { class: "set-inline" }, draftInput("plugin-path", { placeholder: "/share/opencode-plugins/my-plugin", onEnter: installPlugin }), btn("Install", installPlugin, { busy: isBusy("plugin_install") }))
-        ),
 
-        setHeader("Skills", "~/.gemini/config/skills"),
+        setHeader("Skills", "skills"),
         setGroup(
           skills.length
             ? skills.map((s) => h("div", { class: "set-row" }, labelBlock(s.name, null, s.description)))
-            : h("div", { class: "set-row set-empty", text: "No skills installed." })
+            : h("div", { class: "set-row set-empty", text: errors.skills ? "Could not list skills." : "No skills installed." })
         ),
-        (harness.rules || []).length ? setNote("Rules: " + harness.rules.join(", ")) : null,
+        errors.skills ? setNote(errors.skills, "error") : null,
 
-        setHeader("Hooks", "hooks.json"),
+        setHeader("Commands", "commands"),
         setGroup(
-          hooks.length
-            ? hooks.map((hk) =>
-                h(
-                  "div",
-                  { class: "set-row" },
-                  labelBlock(hk.name, (hk.events || []).map((e) => e.event + (e.matcher ? " · " + e.matcher.split("|")[0] : "")).join(", "))
-                )
-              )
-            : h("div", { class: "set-row set-empty", text: "No hooks. Turn on “Safety and validation hooks” to add the Home Assistant ones." })
+          commands.length
+            ? commands.map((c) => h("div", { class: "set-row" }, labelBlock(c.name, null, c.description)))
+            : h("div", { class: "set-row set-empty", text: errors.commands ? "Could not list commands." : "No commands installed." })
         ),
-        setNote("Hooks follow the “Safety and validation hooks” add-on option."),
+        errors.commands ? setNote(errors.commands, "error") : null,
+
+        setHeader("Harness", "ha-harness"),
+        setGroup(
+          valueRow("Bundled plugin", harness.installed ? "Installed" : "Not installed", harness.pluginPath || "")
+        ),
       ];
     }
 
@@ -1170,11 +1156,35 @@
       ];
     }
 
+    function snapshotRows(obj, prefix = "") {
+      const rows = [];
+      if (!obj || typeof obj !== "object") return rows;
+      Object.keys(obj).forEach((key) => {
+        const value = obj[key];
+        if (value === null || value === undefined || value === "") return;
+        const label = prefix ? `${prefix} · ${key}` : key;
+        if (typeof value === "object" && !Array.isArray(value)) {
+          rows.push(...snapshotRows(value, label));
+        } else if (Array.isArray(value)) {
+          if (!value.length) return;
+          rows.push(
+            valueRow(
+              label,
+              value.map((v) => (typeof v === "object" ? JSON.stringify(v) : String(v))).join(", ")
+            )
+          );
+        } else if (typeof value === "boolean") {
+          rows.push(valueRow(label, value ? "Yes" : "No"));
+        } else {
+          rows.push(valueRow(label, String(value)));
+        }
+      });
+      return rows;
+    }
+
     function renderSettingsAccount() {
       const d = sData();
       const addon = d.addon || {};
-      const agy = d.agy || {};
-      const remote = d.remote || {};
       const conv = d.conversations || {};
       const errors = d.errors || {};
       const usage = state.settings.usage;
@@ -1213,6 +1223,11 @@
         usageRows.push(
           h("div", { class: "set-row set-empty", text: parts.length ? parts.join(" · ") : "No usage data yet." })
         );
+      }
+      const snapshotUsageRows = snapshotRows(d.usage || {});
+      const snapshotStatsRows = snapshotRows(d.stats || {});
+      if (!usageRows.length && snapshotUsageRows.length) {
+        usageRows.push(...snapshotUsageRows);
       }
       if (!usageRows.length) {
         usageRows.push(
@@ -1263,8 +1278,6 @@
             }),
           ];
       const ageDraft = settingsDrafts["conv-age"] || "30d";
-      const scheme = agy.colorScheme || "dark";
-      const schemes = Array.from(new Set(["dark", "light", scheme]));
 
       const tier = state.accountTier || (usage && usage.tier) || null;
       const tierUpgrade = tier && typeof tier.upgradeUri === "string" && tier.upgradeUri.startsWith("https://") ? tier.upgradeUri : "";
@@ -1294,35 +1307,26 @@
         h("div", { class: "set-h" }, h("h2", { text: "Usage" }), h("button", { type: "button", class: "text-btn", text: "Refresh", onclick: () => { requestSettingsUsage(); renderSettings(); } })),
         setGroup(usageRows),
 
+        setHeader("Statistics", "stats"),
+        setGroup(
+          snapshotStatsRows.length
+            ? snapshotStatsRows
+            : h("div", { class: "set-row set-empty", text: errors.stats ? "Could not load statistics." : "No statistics available." })
+        ),
+        errors.stats ? setNote(errors.stats, "error") : null,
+        errors.usage ? setNote(errors.usage, "error") : null,
+
         setHeader("OpenCode CLI", "opencode update"),
         setGroup(
           h("div", { class: "set-row" }, labelBlock("Version", null, d.version ? d.version : errors.version || "Unknown"), btn("Update now", () => settingsAction("cli_update"), { busy: isBusy("cli_update") })),
-          toggleRow("Update on add-on start", "agy_auto_update", addon.agy_auto_update !== false, (on) => addonUpdate({ agy_auto_update: on }), { disabled: !addon.available }),
+          toggleRow("Update on add-on start", "opencode_auto_update", addon.opencode_auto_update !== false, (on) => addonUpdate({ opencode_auto_update: on }), { disabled: !addon.available }),
           h("button", { type: "button", class: "set-row set-link", onclick: () => runLocalSlashCommand("changelog") }, labelBlock("Release notes"), h("span", { class: "set-chevron", html: CHEVRON }))
-        ),
-
-        setHeader("Remote control"),
-        setGroup(
-          h(
-            "div",
-            { class: "set-row" },
-            labelBlock(
-              "Status",
-              null,
-              remote.active
-                ? `On${remote.instance ? " · " + remote.instance : ""}. Reach OpenCode from the web UI or your phone.`
-                : errors.remote || "Off. Start it to reach OpenCode from the web UI or your phone."
-            ),
-            remote.active
-              ? btn("Stop", () => settingsAction("remote_stop"), { busy: isBusy("remote_stop") })
-              : btn("Start", () => settingsAction("remote_start"), { busy: isBusy("remote_start") })
-          )
         ),
 
         setHeader("Saved conversations"),
         setGroup(
-          valueRow("Stored", conv.count ? `${conv.count} · ${conv.size}` : "None"),
-          h("div", { class: "set-row" }, labelBlock("Compact idle", null, "Shrinks old ones; originals kept as backups."), btn("Compact", () => settingsAction("conversations_compact"), { busy: isBusy("conversations_compact") })),
+          valueRow("Stored", conv.count ? `${conv.count}${conv.size ? " · " + conv.size : ""}` : "None"),
+          h("div", { class: "set-row" }, labelBlock("Compact idle", null, "Queues compaction for idle conversations."), btn("Compact", () => settingsAction("conversations_compact"), { busy: isBusy("conversations_compact") })),
           h(
             "div",
             { class: "set-row" },
@@ -1473,18 +1477,6 @@
               setUiTheme(t.id);
               renderSettings();
             })
-          )
-        ),
-        setGroup(
-          h(
-            "div",
-            { class: "set-row" },
-            labelBlock("Terminal colour scheme", "colorScheme"),
-            h(
-              "select",
-              { class: "set-select", "aria-label": "Terminal colour scheme", onchange: (e) => agyUpdate({ colorScheme: e.target.value }) },
-              schemes.map((s) => h("option", { value: s, selected: s === scheme, text: s }))
-            )
           )
         ),
 
