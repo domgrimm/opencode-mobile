@@ -1,13 +1,13 @@
-"""Read and change Antigravity (`agy`) settings and add-on options for the Settings screen.
+"""Read and change OpenCode settings and add-on options for the Settings screen.
 
 Three sources are covered:
 
-* ``~/.gemini/antigravity-cli/settings.json`` — agy's own settings file. Only a
-  known set of keys can be changed; every other key is preserved as-is.
+* ``/data/.config/opencode/opencode.json`` — OpenCode's global config. Only keys
+  that the add-on does not own can be changed; every other key is preserved.
 * ``/data/options.json`` — the Home Assistant add-on options. Changes are sent to
   the Supervisor API (``POST /addons/self/options``) so HA stays the source of truth.
-* The ``agy`` CLI — MCP servers, plugins, saved conversations, remote control,
-  version/update and sign-out. Every call is an allow-listed argument list; no shell.
+* OpenCode's HTTP API — MCP servers, plugins, skills, commands, sessions, usage,
+  compaction and reload. All calls go through the adapter/client transport.
 """
 
 from __future__ import annotations
@@ -18,34 +18,39 @@ import logging
 import os
 import re
 import shlex
+import time
 from pathlib import Path
 from typing import Any, Awaitable, Callable
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
+import oc_config
 from app_integrations import AppIntegrationManager, validate_allowed_apps, validate_app_slug
 from notifier import normalize_notify_service, parse_notify_services
 
-logger = logging.getLogger("antigravity.settings")
+logger = logging.getLogger("opencode.settings")
 
-_BEARER_TOKEN_RE = re.compile(r"(?i)(Bearer\s+)[^\s\"']+")
 _ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+_BEARER_TOKEN_RE = re.compile(r"(?i)(Bearer\s+)[^\s\"']+")
 _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
-_RULE_RE = re.compile(r"^[a-z_]{2,40}\(.{0,900}\)$")
 _ENV_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}=.{0,2000}$")
 _HEADER_RE = re.compile(r"^[A-Za-z0-9-]{1,64}:\s?.{1,4000}$")
-_SCHEME_RE = re.compile(r"^[A-Za-z0-9 _-]{1,40}$")
+_MODEL_ENTRY_RE = re.compile(r"^[^/#\s]+/[^#\s]+(?:#[^#\s]+)?$")
+_SESSION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{1,127}$")
+_PERCENT_RE = re.compile(r"^([1-9]\d?(\.\d+)?)%$")
 
 MAX_LIST_ITEMS = 500
+DEFAULT_MODEL_RESTRICTIONS_PATH = "/data/model_restrictions.json"
 
 # Add-on option keys and their types, mirroring config.yaml's schema.
 ADDON_OPTION_TYPES: dict[str, Any] = {
-    "agy_auto_update": bool,
+    "opencode_auto_update": bool,
     "working_directory": str,
-    "execution_mode": ("default", "accept-edits", "auto", "turbo", "plan"),
-    "allow_turbo_mode": bool,
+    "execution_mode": ("default", "accept-edits", "plan", "auto"),
+    "allow_full_auto": bool,
     "enable_safety_hooks": bool,
     "auto_backup_before_edit": bool,
-    "enable_ha_mcp": bool,
+    "backup_retention_days": int,
+    "ha_mcp": bool,
     "enable_terminal_tab": bool,
     "allowed_non_admin_users": list,
     "allowed_apps": list,
@@ -57,17 +62,19 @@ ADDON_OPTION_TYPES: dict[str, Any] = {
     "notify_on_attention": bool,
     "notify_only_when_away": bool,
     "notify_title": str,
-    "gemini_api_key": str,
+    "event_token": str,
 }
 
-# Security boundaries that must be opted into from Home Assistant's App Configuration tab.
-HA_ONLY_ADDON_OPTIONS = {"allow_turbo_mode", "enable_terminal_tab", "allowed_non_admin_users"}
+SECRET_ADDON_OPTIONS = {"event_token"}
 
-CONVERSATION_AGES = {"7d", "30d", "90d", "180d"}
+# Security boundaries that must be opted into from Home Assistant's App Configuration tab.
+HA_ONLY_ADDON_OPTIONS = {"allow_full_auto", "enable_terminal_tab", "allowed_non_admin_users"}
+
+CONVERSATION_AGES = {"7d": 7, "30d": 30, "90d": 90, "180d": 180}
 
 
 class SettingsError(ValueError):
-    """A settings change was rejected (bad input or a failed CLI/Supervisor call)."""
+    """A settings change was rejected (bad input or a failed HTTP/Supervisor call)."""
 
 
 def _clean_output(text: str) -> str:
@@ -92,109 +99,144 @@ def _mask_url(url: str) -> str:
     return f"{parts.scheme}://{parts.netloc}{'/'.join(segments)}"
 
 
-def _validate_path_list(value: Any, field: str) -> list[str]:
+def _oc_error_message(status: int, body: Any) -> str:
+    detail = ""
+    if isinstance(body, dict):
+        detail = str(body.get("message") or body.get("error") or body.get("_tag") or "")
+    elif body:
+        detail = str(body)
+    detail = _clean_output(" ".join(detail.split()))[:300]
+    return f"OpenCode rejected the request (HTTP {status})" + (f": {detail}" if detail else "")
+
+
+def _write_json_atomic(path: Path, data: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    payload = json.dumps(data, indent=2) + "\n"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(payload)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+
+
+def _restrictions_path(path: str | Path | None = None) -> Path:
+    if path is not None:
+        return Path(path)
+    return Path(os.environ.get("MODEL_RESTRICTIONS_PATH") or DEFAULT_MODEL_RESTRICTIONS_PATH)
+
+
+def load_model_restrictions(path: str | Path | None = None) -> dict[str, dict[str, Any]]:
+    """Read `/data/model_restrictions.json` fresh; malformed files give an empty map."""
+    try:
+        loaded = json.loads(_restrictions_path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeError):
+        return {}
+    if not isinstance(loaded, dict):
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+    for user_id, record in loaded.items():
+        if not isinstance(user_id, str) or not user_id.strip() or not isinstance(record, dict):
+            continue
+        raw_entries = record.get("entries")
+        entries = (
+            [e.strip() for e in raw_entries if isinstance(e, str) and e.strip()]
+            if isinstance(raw_entries, list)
+            else []
+        )
+        out[user_id.strip()] = {"name": str(record.get("name") or "").strip(), "entries": entries}
+    return out
+
+
+def save_model_restrictions(
+    records: dict[str, dict[str, Any]],
+    path: str | Path | None = None,
+) -> None:
+    _write_json_atomic(_restrictions_path(path), records)
+
+
+def _validate_model_entries(value: Any, field: str = "entries") -> list[str]:
     if not isinstance(value, list) or len(value) > MAX_LIST_ITEMS:
         raise SettingsError(f"{field} must be a list")
     out: list[str] = []
     for item in value:
         if not isinstance(item, str):
             raise SettingsError(f"{field} entries must be text")
-        item = item.strip()
-        if not item:
+        entry = item.strip()
+        if not entry:
             continue
-        if not item.startswith("/") or "\x00" in item or len(item) > 4096:
-            raise SettingsError(f"{field}: '{item}' must be an absolute path")
-        if item not in out:
-            out.append(item)
+        if len(entry) > 200 or not _MODEL_ENTRY_RE.match(entry):
+            raise SettingsError(f"Invalid model entry '{entry}'. Use provider/model or provider/model#effort.")
+        if entry not in out:
+            out.append(entry)
     return out
 
 
-def _validate_rules(value: Any) -> list[str]:
-    if not isinstance(value, list) or len(value) > MAX_LIST_ITEMS:
-        raise SettingsError("permissions.allow must be a list")
-    out: list[str] = []
-    for item in value:
-        if not isinstance(item, str):
-            raise SettingsError("Allow rules must be text")
-        item = item.strip()
-        if not item:
-            continue
-        if not _RULE_RE.match(item):
-            raise SettingsError(f"'{item}' is not a rule. Use tool(pattern), e.g. command(ha core check).")
-        if item not in out:
-            out.append(item)
-    return out
-
-
-def _parse_table(text: str) -> list[dict[str, str]]:
-    """Parse a CLI table whose columns are separated by two or more spaces."""
-    lines = [ln for ln in _clean_output(text).splitlines() if ln.strip()]
-    if not lines:
-        return []
-    header_idx = next((i for i, ln in enumerate(lines) if re.match(r"^\s*NAME\s{2,}", ln)), None)
-    if header_idx is None:
-        return []
-    headers = [h.strip().lower() for h in re.split(r"\s{2,}", lines[header_idx].strip())]
-    rows: list[dict[str, str]] = []
-    for ln in lines[header_idx + 1 :]:
-        cells = re.split(r"\s{2,}", ln.strip(), maxsplit=len(headers) - 1)
-        if len(cells) < 2:
-            continue
-        rows.append({headers[i]: cells[i] for i in range(min(len(headers), len(cells)))})
-    return rows
-
-
-def _skill_description(skill_md: Path) -> str:
-    try:
-        text = skill_md.read_text(encoding="utf-8", errors="replace")[:4000]
-    except OSError:
-        return ""
-    m = re.match(r"^---\s*\n(.*?)\n---", text, re.S)
-    if not m:
-        return ""
-    for line in m.group(1).splitlines():
-        if line.lower().startswith("description:"):
-            return line.split(":", 1)[1].strip().strip("\"'")[:300]
-    return ""
-
-
-Runner = Callable[[list[str], float], Awaitable[tuple[int, str, str]]]
 HttpPoster = Callable[[str, dict[str, Any] | None], Awaitable[tuple[int, Any]]]
 HttpGet = Callable[[str], Awaitable[tuple[int, Any]]]
+OcApi = Callable[[str, str, dict[str, Any] | None], Awaitable[tuple[int, Any]]]
 
 
 class SettingsManager:
+    OPENCODE_EDITABLE_KEYS = ("model", "share", "snapshots", "compaction", "tool_output")
+
     def __init__(
         self,
         *,
-        home: str | Path | None = None,
         options_path: str | Path = "/data/options.json",
-        agy_command: list[str] | None = None,
-        env: dict[str, str] | None = None,
+        config_dir: str | Path | None = None,
+        config_path: str | Path | None = None,
+        model_restrictions_path: str | Path | None = None,
         supervisor_url: str = "http://supervisor",
         supervisor_token: str | None = None,
-        runner: Runner | None = None,
         http_post: HttpPoster | None = None,
         http_get: HttpGet | None = None,
+        oc_api: OcApi | None = None,
+        oc_url: str | None = None,
+        oc_password: str | None = None,
+        http_client: Any = None,
+        oc_client: Any = None,
         notifier: Any = None,
         app_mgr: AppIntegrationManager | None = None,
     ) -> None:
-        self.home = Path(home) if home is not None else Path(os.environ.get("HOME") or Path.home())
         self.options_path = Path(options_path)
-        self.agy_command = list(agy_command) if agy_command else ["agy"]
-        self.env = env
+        self.config_path = (
+            Path(config_path)
+            if config_path is not None
+            else Path(os.environ.get("OC_CONFIG_PATH") or oc_config.CONFIG_PATH)
+        )
+        self._config_dir = Path(config_dir) if config_dir is not None else None
+        self.model_restrictions_path = _restrictions_path(model_restrictions_path)
         self.supervisor_url = supervisor_url.rstrip("/")
         self.supervisor_token = (
             supervisor_token
             if supervisor_token is not None
             else os.environ.get("SUPERVISOR_TOKEN", "").strip()
         )
-        self._runner = runner or self._default_runner
+        self.oc_client = oc_client
+        self._oc_api = oc_api
+        self.oc_url = (
+            oc_url
+            or os.environ.get("OC_URL")
+            or os.environ.get("OPENCODE_URL")
+            or "http://127.0.0.1:4096"
+        ).rstrip("/")
+        self.oc_password = (
+            oc_password
+            if oc_password is not None
+            else (os.environ.get("OC_PASSWORD") or os.environ.get("OPENCODE_PASSWORD") or "")
+        )
+        self._http_client = http_client
         self._http_post = http_post or self._default_http_post
         self._http_get = http_get or self._default_http_get
         self.notifier = notifier
         self.app_mgr = app_mgr or AppIntegrationManager(
             config_dir=self.config_dir,
+            config_path=self.config_path,
             supervisor_url=self.supervisor_url,
             supervisor_token=self.supervisor_token,
         )
@@ -205,101 +247,150 @@ class SettingsManager:
     # ------------------------------------------------------------------
 
     @property
-    def agy_settings_path(self) -> Path:
-        return self.home / ".gemini" / "antigravity-cli" / "settings.json"
-
-    @property
     def config_dir(self) -> Path:
-        return self.home / ".gemini" / "config"
+        if self._config_dir is not None:
+            return self._config_dir
+        return Path(os.environ.get("OPENCODE_CONFIG_DIR") or self.config_path.parent)
 
     # ------------------------------------------------------------------
-    # agy settings.json
+    # OpenCode config (non add-on-owned keys)
     # ------------------------------------------------------------------
 
-    def _read_agy_raw(self) -> dict[str, Any]:
-        try:
-            data = json.loads(self.agy_settings_path.read_text(encoding="utf-8"))
-            return data if isinstance(data, dict) else {}
-        except FileNotFoundError:
-            return {}
-        except (OSError, json.JSONDecodeError) as exc:
-            raise SettingsError(f"Could not read {self.agy_settings_path}: {exc}") from exc
-
-    def agy_settings(self) -> dict[str, Any]:
-        raw = self._read_agy_raw()
-        perms = raw.get("permissions") if isinstance(raw.get("permissions"), dict) else {}
-        allow = perms.get("allow") if isinstance(perms.get("allow"), list) else []
-
-        def str_list(v: Any) -> list[str]:
-            return [str(x) for x in v] if isinstance(v, list) else []
-
+    def opencode_settings(self) -> dict[str, Any]:
+        cfg = oc_config.load_config(self.config_path)
+        addon_keys = set(oc_config.ADDON_KEYS)
+        model = cfg.get("model")
+        if isinstance(model, dict):
+            pid = str(model.get("providerID") or "").strip()
+            mid = str(model.get("model") or "").strip()
+            variant = str(model.get("variant") or "").strip()
+            model_str = f"{pid}/{mid}#{variant}" if pid and mid and variant else f"{pid}/{mid}" if pid and mid else ""
+        else:
+            model_str = str(model or "")
+        compaction = cfg.get("compaction") if isinstance(cfg.get("compaction"), dict) else {}
+        tool_output = cfg.get("tool_output") if isinstance(cfg.get("tool_output"), dict) else {}
         return {
-            "model": str(raw.get("model") or ""),
-            "runningLightSpeed": str(raw.get("runningLightSpeed") or ""),
-            "allowNonWorkspaceAccess": bool(raw.get("allowNonWorkspaceAccess", False)),
-            "additionalDirectories": str_list(raw.get("additionalDirectories")),
-            "trustedWorkspaces": str_list(raw.get("trustedWorkspaces")),
-            "permissionsAllow": [str(x) for x in allow],
-            "colorScheme": str(raw.get("colorScheme") or ""),
-            "enableTerminalSandbox": raw.get("enableTerminalSandbox", None),
+            "model": model_str,
+            "share": str(cfg.get("share") or "manual"),
+            "snapshots": bool(cfg.get("snapshots", True)),
+            "compaction": {k: v for k, v in compaction.items() if k in ("auto", "background", "keep", "buffer") and k not in addon_keys},
+            "tool_output": {
+                k: v for k, v in tool_output.items() if k in ("max_lines", "max_bytes") and k not in addon_keys
+            },
         }
 
-    def update_agy_settings(self, patch: dict[str, Any]) -> dict[str, Any]:
+    def update_opencode_settings(self, patch: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(patch, dict) or not patch:
             raise SettingsError("Nothing to change")
-        data = self._read_agy_raw()
+        addon_keys = set(oc_config.ADDON_KEYS)
+        for key in patch:
+            if key in addon_keys:
+                raise SettingsError(f"{key} is managed by the add-on and cannot be edited here")
+            if key not in self.OPENCODE_EDITABLE_KEYS:
+                raise SettingsError(f"Unknown OpenCode setting: {key}")
+        cfg = oc_config.load_config(self.config_path)
         for key, value in patch.items():
             if key == "model":
-                if not isinstance(value, str) or len(value) > 200:
-                    raise SettingsError("model must be text")
-                if value.strip():
-                    data["model"] = value.strip()
+                if value in ("", None):
+                    cfg.pop("model", None)
+                elif isinstance(value, str) and len(value) <= 200 and _MODEL_ENTRY_RE.match(value.strip()):
+                    cfg["model"] = value.strip()
                 else:
-                    data.pop("model", None)
-            elif key == "runningLightSpeed":
-                if value in ("", None, False):
-                    data.pop("runningLightSpeed", None)
-                elif value in ("fast", True):
-                    data["runningLightSpeed"] = "fast"
-                else:
-                    raise SettingsError("runningLightSpeed can only be 'fast' or off")
-            elif key == "allowNonWorkspaceAccess":
+                    raise SettingsError("model must be a provider/model or provider/model#variant entry")
+            elif key == "share":
+                if value not in ("manual", "auto", "disabled"):
+                    raise SettingsError("share must be manual, auto or disabled")
+                cfg["share"] = value
+            elif key == "snapshots":
                 if not isinstance(value, bool):
-                    raise SettingsError("allowNonWorkspaceAccess must be true or false")
-                data["allowNonWorkspaceAccess"] = value
-            elif key in ("additionalDirectories", "trustedWorkspaces"):
-                data[key] = _validate_path_list(value, key)
-            elif key == "permissionsAllow":
-                perms = data.get("permissions") if isinstance(data.get("permissions"), dict) else {}
-                perms["allow"] = _validate_rules(value)
-                data["permissions"] = perms
-            elif key == "colorScheme":
-                if not isinstance(value, str) or not _SCHEME_RE.match(value):
-                    raise SettingsError("colorScheme must be a short name like 'dark'")
-                data["colorScheme"] = value
-            elif key == "enableTerminalSandbox":
-                raise SettingsError(
-                    "The terminal sandbox stays off: Home Assistant OS blocks the namespaces it needs."
-                )
-            else:
-                raise SettingsError(f"Unknown setting: {key}")
-        self._write_json_atomic(self.agy_settings_path, data)
-        return self.agy_settings()
+                    raise SettingsError("snapshots must be true or false")
+                cfg["snapshots"] = value
+            elif key == "compaction":
+                if not isinstance(value, dict):
+                    raise SettingsError("compaction must be an object")
+                current = cfg.get("compaction") if isinstance(cfg.get("compaction"), dict) else {}
+                merged = dict(current)
+                for ck, cv in value.items():
+                    if ck in ("auto", "background"):
+                        if not isinstance(cv, bool):
+                            raise SettingsError(f"compaction.{ck} must be true or false")
+                        merged[ck] = cv
+                    elif ck == "keep":
+                        tokens = cv.get("tokens") if isinstance(cv, dict) else None
+                        if isinstance(tokens, bool) or not isinstance(tokens, int) or tokens < 0:
+                            raise SettingsError("compaction.keep.tokens must be a non-negative integer")
+                        merged["keep"] = {"tokens": tokens}
+                    elif ck == "buffer":
+                        if isinstance(cv, str) and _PERCENT_RE.match(cv):
+                            merged["buffer"] = cv
+                        elif isinstance(cv, int) and not isinstance(cv, bool) and cv >= 0:
+                            merged["buffer"] = cv
+                        else:
+                            raise SettingsError("compaction.buffer must be a percentage like 80% or a number")
+                    else:
+                        raise SettingsError(f"Unknown compaction setting: {ck}")
+                cfg["compaction"] = merged
+            elif key == "tool_output":
+                if not isinstance(value, dict):
+                    raise SettingsError("tool_output must be an object")
+                current = cfg.get("tool_output") if isinstance(cfg.get("tool_output"), dict) else {}
+                merged = dict(current)
+                for tk, tv in value.items():
+                    if tk not in ("max_lines", "max_bytes"):
+                        raise SettingsError(f"Unknown tool_output setting: {tk}")
+                    if tv is None:
+                        merged.pop(tk, None)
+                    elif isinstance(tv, bool) or not isinstance(tv, int) or tv < 1 or tv > 10_000_000:
+                        raise SettingsError(f"tool_output.{tk} must be a positive integer")
+                    else:
+                        merged[tk] = tv
+                if merged:
+                    cfg["tool_output"] = merged
+                else:
+                    cfg.pop("tool_output", None)
+        oc_config.save_config(cfg, self.config_path)
+        return self.opencode_settings()
 
-    @staticmethod
-    def _write_json_atomic(path: Path, data: dict[str, Any]) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(path.suffix + ".tmp")
-        payload = json.dumps(data, indent=2) + "\n"
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                f.write(payload)
-        except BaseException:
-            tmp.unlink(missing_ok=True)
-            raise
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, path)
+    # ------------------------------------------------------------------
+    # Model and effort restrictions (/data/model_restrictions.json)
+    # ------------------------------------------------------------------
+
+    def model_restrictions(self, catalog: dict[str, set[str]] | None = None) -> dict[str, dict[str, Any]]:
+        raw = load_model_restrictions(self.model_restrictions_path)
+        out: dict[str, dict[str, Any]] = {}
+        for user_id, record in raw.items():
+            valid: list[str] = []
+            invalid: list[str] = []
+            for entry in record.get("entries", []):
+                if not _MODEL_ENTRY_RE.match(entry):
+                    invalid.append(entry)
+                    continue
+                if catalog is not None:
+                    base, _, variant = entry.partition("#")
+                    variants = catalog.get(base)
+                    if variants is None or (variant and variants and variant not in variants):
+                        invalid.append(entry)
+                        continue
+                valid.append(entry)
+            item: dict[str, Any] = {"name": record.get("name", ""), "entries": valid}
+            if invalid:
+                item["invalid"] = invalid
+            out[user_id] = item
+        return out
+
+    def update_model_restrictions(self, patch: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(patch, dict) or not patch:
+            raise SettingsError("Nothing to change")
+        records = load_model_restrictions(self.model_restrictions_path)
+        for user_id, entries in patch.items():
+            if not isinstance(user_id, str) or not user_id.strip() or len(user_id) > 128:
+                raise SettingsError("Invalid user ID")
+            uid = user_id.strip()
+            cleaned = _validate_model_entries(entries, "entries")
+            current = records.get(uid) if isinstance(records.get(uid), dict) else {}
+            records[uid] = {"name": str(current.get("name") or "").strip(), "entries": cleaned}
+        save_model_restrictions(records, self.model_restrictions_path)
+        return self.model_restrictions()
 
     # ------------------------------------------------------------------
     # Add-on options (/data/options.json + Supervisor API)
@@ -328,8 +419,8 @@ class SettingsManager:
         raw = self._read_options_raw()
         out: dict[str, Any] = {}
         for key in ADDON_OPTION_TYPES:
-            if key == "gemini_api_key":
-                out["gemini_api_key_set"] = bool(str(raw.get(key) or "").strip())
+            if key in SECRET_ADDON_OPTIONS:
+                out[f"{key}_set"] = bool(str(raw.get(key) or "").strip())
             elif key in raw:
                 out[key] = raw[key]
         out["available"] = bool(raw) and bool(self.supervisor_token)
@@ -345,7 +436,7 @@ class SettingsManager:
         for key, value in patch.items():
             if key in HA_ONLY_ADDON_OPTIONS:
                 raise SettingsError(
-                    f"{key} can only be changed in Home Assistant: Settings → Apps → Antigravity Mobile → Configuration"
+                    f"{key} can only be changed in Home Assistant: Settings → Apps → OpenCode Mobile → Configuration"
                 )
             kind = ADDON_OPTION_TYPES.get(key)
             if kind is None:
@@ -353,6 +444,9 @@ class SettingsManager:
             if kind is bool:
                 if not isinstance(value, bool):
                     raise SettingsError(f"{key} must be true or false")
+            elif kind is int:
+                if isinstance(value, bool) or not isinstance(value, int) or value < 1 or value > 3650:
+                    raise SettingsError(f"{key} must be a whole number between 1 and 3650")
             elif kind is str:
                 if not isinstance(value, str) or len(value) > 4096:
                     raise SettingsError(f"{key} must be text")
@@ -396,10 +490,10 @@ class SettingsManager:
             elif isinstance(kind, tuple):
                 if value not in kind:
                     raise SettingsError(f"{key} must be one of: {', '.join(kind)}")
-                if key == "execution_mode" and value == "turbo" and not current.get("allow_turbo_mode"):
+                if key == "execution_mode" and value == "auto" and not current.get("allow_full_auto"):
                     raise SettingsError(
-                        "execution_mode cannot be set to 'turbo' until allow_turbo_mode is enabled in "
-                        "Home Assistant: Settings → Apps → Antigravity Mobile → Configuration"
+                        "execution_mode cannot be set to 'auto' until allow_full_auto is enabled in "
+                        "Home Assistant: Settings → Apps → OpenCode Mobile → Configuration"
                     )
             merged[key] = value
         status, body = await self._http_post("/addons/self/options", {"options": merged})
@@ -408,7 +502,7 @@ class SettingsManager:
             raise SettingsError(f"Supervisor refused the change: {msg or status}")
         # Supervisor rewrites /data/options.json on restart; keep our view current now.
         try:
-            self._write_json_atomic(self.options_path, merged)
+            _write_json_atomic(self.options_path, merged)
         except OSError as exc:
             logger.debug("Could not refresh %s locally: %s", self.options_path, exc)
         return self.addon_options()
@@ -461,147 +555,162 @@ class SettingsManager:
         return parse_notify_services(body)
 
     # ------------------------------------------------------------------
-    # Bundled harness: skills, rules, hooks
+    # OpenCode HTTP API
     # ------------------------------------------------------------------
 
-    def harness(self) -> dict[str, Any]:
-        skills: list[dict[str, str]] = []
-        skills_dir = self.config_dir / "skills"
-        if skills_dir.is_dir():
-            for d in sorted(p for p in skills_dir.iterdir() if p.is_dir()):
-                skills.append({"name": d.name, "description": _skill_description(d / "SKILL.md")})
-        rules: list[str] = []
-        rules_dir = self.config_dir / "rules"
-        if rules_dir.is_dir():
-            rules = sorted(p.stem for p in rules_dir.glob("*.md"))
-        hooks: list[dict[str, Any]] = []
-        hooks_file = self.config_dir / "hooks.json"
-        if hooks_file.is_file():
-            try:
-                data = json.loads(hooks_file.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
-                data = {}
-            if isinstance(data, dict):
-                for name, events in data.items():
-                    if not isinstance(events, dict):
-                        continue
-                    evs = []
-                    for ev, entries in events.items():
-                        matcher = ""
-                        if isinstance(entries, list) and entries and isinstance(entries[0], dict):
-                            matcher = str(entries[0].get("matcher") or "")
-                        evs.append({"event": ev, "matcher": matcher})
-                    hooks.append({"name": str(name), "events": evs})
-        return {"skills": skills, "rules": rules, "hooks": hooks}
+    async def _oc_request(
+        self,
+        method: str,
+        path: str,
+        body: dict[str, Any] | None = None,
+        *,
+        timeout: float = 15.0,
+    ) -> tuple[int, Any]:
+        if self._oc_api is not None:
+            return await self._oc_api(method, path, body)
+        api = getattr(self.oc_client, "api", None) if self.oc_client is not None else None
+        if callable(api):
+            res = await api(method, path, json=body)
+            if isinstance(res, tuple) and len(res) == 2 and isinstance(res[0], int):
+                return res
+            return (204 if res is None else 200), res
+        raw_request = getattr(self.oc_client, "_request_raw", None) if self.oc_client is not None else None
+        if callable(raw_request):
+            res = await raw_request(method, path, json_body=body)
+            if isinstance(res, tuple) and len(res) == 2 and isinstance(res[0], int):
+                return res
+        import aiohttp
 
-    # ------------------------------------------------------------------
-    # agy CLI
-    # ------------------------------------------------------------------
-
-    async def _default_runner(self, args: list[str], timeout: float) -> tuple[int, str, str]:
-        env = os.environ.copy()
-        if self.env:
-            env.update(self.env)
+        auth = aiohttp.BasicAuth("opencode", self.oc_password) if self.oc_password else None
+        session = self._http_client
+        own = session is None or session.closed
+        if own:
+            session = aiohttp.ClientSession()
         try:
-            proc = await asyncio.create_subprocess_exec(
-                *args,
-                stdin=asyncio.subprocess.DEVNULL,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                env=env,
-            )
-        except FileNotFoundError as exc:
-            raise SettingsError(f"agy is not installed ({args[0]} not found)") from exc
-        try:
-            out_b, err_b = await asyncio.wait_for(proc.communicate(), timeout=timeout)
-        except asyncio.TimeoutError as exc:
-            proc.kill()
-            await proc.wait()
-            raise SettingsError(f"agy {' '.join(args[1:3])} timed out") from exc
-        return (
-            proc.returncode or 0,
-            out_b.decode("utf-8", errors="replace"),
-            err_b.decode("utf-8", errors="replace"),
-        )
+            async with session.request(
+                method,
+                f"{self.oc_url}{path}",
+                json=body,
+                auth=auth,
+                timeout=aiohttp.ClientTimeout(total=timeout, sock_connect=5),
+            ) as resp:
+                if resp.status in (204, 205):
+                    return resp.status, None
+                raw = await resp.text()
+                if not raw.strip():
+                    return resp.status, None
+                try:
+                    return resp.status, json.loads(raw)
+                except ValueError:
+                    return resp.status, raw[:500]
+        finally:
+            if own:
+                await session.close()
 
-    async def _agy(self, *args: str, timeout: float = 20.0) -> str:
-        rc, out, err = await self._runner([*self.agy_command, *args], timeout)
-        out_c, err_c = _clean_output(out), _clean_output(err)
-        if rc != 0:
-            raise SettingsError(err_c or out_c or f"agy {' '.join(args)} failed (exit {rc})")
-        return out_c
+    async def _oc_json(self, method: str, path: str, body: dict[str, Any] | None = None) -> Any:
+        status, resp = await self._oc_request(method, path, body)
+        if status >= 400:
+            raise SettingsError(_oc_error_message(status, resp))
+        if isinstance(resp, dict) and "data" in resp:
+            return resp.get("data")
+        return resp
 
     async def cli_version(self) -> str:
-        out = await self._agy("--version", timeout=10)
-        return out.splitlines()[0].strip() if out else ""
+        data = await self._oc_json("GET", "/api/info")
+        if isinstance(data, dict):
+            return str(data.get("version") or "")
+        return ""
 
     async def mcp_servers(self) -> list[dict[str, Any]]:
-        out = await self._agy("mcp", "list")
-        servers = []
-        for row in _parse_table(out):
-            target = row.get("command/url") or row.get("url") or row.get("command") or ""
-            kind = row.get("type", "")
+        data = await self._oc_json("GET", "/api/mcp")
+        servers: list[dict[str, Any]] = []
+        for item in data if isinstance(data, list) else []:
+            if not isinstance(item, dict):
+                continue
+            status_obj = item.get("status") if isinstance(item.get("status"), dict) else {}
+            state = str(status_obj.get("status") or "")
+            target = str(item.get("title") or item.get("integrationID") or "")
             servers.append(
                 {
-                    "name": row.get("name", ""),
-                    "type": kind,
-                    "enabled": row.get("status", "").lower() == "enabled",
-                    "target": _mask_url(target) if kind == "http" else target,
+                    "name": str(item.get("name") or ""),
+                    "type": state,
+                    "status": state,
+                    "enabled": state != "disabled",
+                    "target": _mask_url(target) if target.startswith(("http://", "https://")) else target,
+                    "error": _clean_output(str(status_obj.get("error") or ""))[:300],
                 }
             )
-        return servers
+        return [s for s in servers if s["name"]]
 
     async def plugins(self) -> list[dict[str, Any]]:
-        out = await self._agy("plugin", "list", "--json")
-        try:
-            data = json.loads(out or "[]")
-        except json.JSONDecodeError:
-            return []
-        if isinstance(data, dict):
-            data = data.get("plugins") or []
-        items = []
+        data = await self._oc_json("GET", "/api/plugin")
+        items: list[dict[str, Any]] = []
         for p in data if isinstance(data, list) else []:
             if not isinstance(p, dict):
                 continue
-            enabled = p.get("enabled")
-            if enabled is None:
-                enabled = not bool(p.get("disabled", False))
+            source = p.get("source") if isinstance(p.get("source"), dict) else {}
+            state = p.get("state") if isinstance(p.get("state"), dict) else {}
+            name = str(p.get("id") or source.get("target") or source.get("path") or source.get("type") or "")
+            if not name:
+                continue
             items.append(
                 {
-                    "name": str(p.get("name") or p.get("id") or ""),
-                    "version": str(p.get("version") or ""),
-                    "source": str(p.get("source") or p.get("marketplace") or p.get("path") or ""),
-                    "description": str(p.get("description") or "")[:300],
-                    "enabled": bool(enabled),
+                    "name": name,
+                    "version": str(source.get("version") or ""),
+                    "source": str(source.get("target") or source.get("path") or source.get("type") or ""),
+                    "description": _clean_output(str(state.get("error") or ""))[:300],
+                    "enabled": str(state.get("status") or "") == "active",
+                    "status": str(state.get("status") or ""),
                 }
             )
-        return [p for p in items if p["name"]]
+        return items
+
+    async def skills(self) -> list[dict[str, str]]:
+        data = await self._oc_json("GET", "/api/skill")
+        out = []
+        for s in data if isinstance(data, list) else []:
+            if not isinstance(s, dict):
+                continue
+            name = str(s.get("name") or s.get("id") or "").strip()
+            if name:
+                out.append({"name": name, "description": str(s.get("description") or "")[:300]})
+        return out
+
+    async def commands(self) -> list[dict[str, str]]:
+        data = await self._oc_json("GET", "/api/command")
+        out = []
+        for c in data if isinstance(data, list) else []:
+            if not isinstance(c, dict):
+                continue
+            name = str(c.get("name") or "").strip()
+            if name:
+                out.append({"name": name, "description": str(c.get("description") or "")[:300]})
+        return out
 
     async def conversations(self) -> dict[str, Any]:
-        out = await self._agy("conversations", "list", "--limit", "1")
-        m = re.search(r"Saved conversations:\s*(\d+)\s*\(total\s*([^)]+)\)", out)
-        if not m:
-            return {"count": 0, "size": ""}
-        return {"count": int(m.group(1)), "size": m.group(2).strip()}
+        data = await self._oc_json("GET", "/api/session?limit=500")
+        sessions = data if isinstance(data, list) else []
+        return {"count": len(sessions), "size": ""}
 
-    async def remote_control(self) -> dict[str, Any]:
-        out = await self._agy("remote-control", "status", timeout=10)
-        status = ""
-        active = False
-        name = ""
-        for raw_line in out.splitlines():
-            line = raw_line.strip()
-            lower = line.lower()
-            if lower.startswith("daemon status:"):
-                raw_status = line.split(":", 1)[1].strip().lower()
-                # Containers without a systemd user bus report:
-                # "active (background process, PID 1234)" instead of bare "active".
-                active = raw_status == "active" or raw_status.startswith(("active (", "active("))
-                status = "active" if active else (raw_status or "unknown")
-            elif lower.startswith("instance name:"):
-                value = re.sub(r"\s*\(.*\)$", "", line.split(":", 1)[1].strip())
-                name = "" if value.lower().startswith("not assigned yet") else value
-        return {"active": active, "status": status or "unknown", "instance": name}
+    async def usage(self) -> dict[str, Any]:
+        data = await self._oc_json("GET", "/api/experimental/usage/limits")
+        return data if isinstance(data, dict) else {}
+
+    async def stats(self) -> dict[str, Any]:
+        data = await self._oc_json("GET", "/api/experimental/session/stats?tools=none")
+        return data if isinstance(data, dict) else {}
+
+    async def model_catalog(self) -> list[dict[str, Any]]:
+        data = await self._oc_json("GET", "/api/model")
+        return [m for m in data if isinstance(m, dict)] if isinstance(data, list) else []
+
+    # ------------------------------------------------------------------
+    # Bundled harness
+    # ------------------------------------------------------------------
+
+    def harness(self) -> dict[str, Any]:
+        plugin_dir = self.config_dir / "plugins" / "ha-harness"
+        return {"installed": plugin_dir.is_dir(), "pluginPath": str(plugin_dir)}
 
     # ------------------------------------------------------------------
     # Actions
@@ -628,82 +737,136 @@ class SettingsManager:
                     raise SettingsError(str(msg or "Could not send test notification"))
                 return str(result.get("message") or "Test notification sent")
 
-            if action in ("mcp_enable", "mcp_disable", "mcp_remove"):
+            if action in ("mcp_enable", "mcp_disable"):
                 name = name_arg()
-                verb = action.split("_", 1)[1]
-                await self._agy("mcp", verb, name)
-                return {"enable": f"Enabled {name}", "disable": f"Disabled {name}", "remove": f"Removed {name}"}[verb]
+                verb = "connect" if action == "mcp_enable" else "disconnect"
+                await self._oc_json("POST", f"/api/experimental/mcp/{quote(name, safe='')}/{verb}", {})
+                return f"{'Enabled' if verb == 'connect' else 'Disabled'} {name}"
+
+            if action == "mcp_remove":
+                name = name_arg()
+                await self._oc_json("DELETE", f"/api/experimental/mcp/{quote(name, safe='')}")
+                return f"Removed {name}"
 
             if action == "mcp_add":
                 name = name_arg()
                 target = str(args.get("target") or "").strip()
                 if not target:
                     raise SettingsError("Enter a command or URL")
-                cli: list[str] = ["mcp", "add"]
+                headers: dict[str, str] = {}
                 for header in args.get("headers") or []:
                     header = str(header).strip()
-                    if header:
-                        if not _HEADER_RE.match(header):
-                            raise SettingsError(f"Header '{header}' should look like Name: value")
-                        cli += ["--header", header]
+                    if not header:
+                        continue
+                    if not _HEADER_RE.match(header):
+                        raise SettingsError(f"Header '{header}' should look like Name: value")
+                    key, val = header.split(":", 1)
+                    headers[key.strip()] = val.strip()
+                env_map: dict[str, str] = {}
                 for env in args.get("env") or []:
                     env = str(env).strip()
-                    if env:
-                        if not _ENV_RE.match(env):
-                            raise SettingsError(f"Environment entry '{env}' should look like KEY=value")
-                        cli += ["--env", env]
+                    if not env:
+                        continue
+                    if not _ENV_RE.match(env):
+                        raise SettingsError(f"Environment entry '{env}' should look like KEY=value")
+                    key, val = env.split("=", 1)
+                    env_map[key] = val
                 if target.startswith(("http://", "https://")):
-                    cli += [name, target]
+                    config: dict[str, Any] = {"type": "remote", "url": target}
+                    if headers:
+                        config["headers"] = headers
                 else:
                     if self._read_options_raw().get("enable_terminal_tab") is False:
                         raise SettingsError(
-                            "Local stdio MCP servers require enable_terminal_tab to be enabled in "
-                            "Home Assistant: Settings → Apps → Antigravity Mobile → Configuration"
+                            "Local MCP servers require enable_terminal_tab to be enabled in "
+                            "Home Assistant: Settings → Apps → OpenCode Mobile → Configuration"
                         )
                     try:
                         parts = shlex.split(target)
                     except ValueError as exc:
                         raise SettingsError(f"Could not read the command: {exc}") from exc
-                    cli += [name, "--", *parts]
-                await self._agy(*cli, timeout=30)
+                    if not parts:
+                        raise SettingsError("Enter a command or URL")
+                    config = {"type": "local", "command": parts}
+                    if env_map:
+                        config["environment"] = env_map
+                await self._oc_json("PUT", f"/api/experimental/mcp/{quote(name, safe='')}", {"config": config})
                 return f"Added {name}"
-
-            if action in ("plugin_enable", "plugin_disable", "plugin_uninstall"):
-                name = name_arg()
-                verb = action.split("_", 1)[1]
-                await self._agy("plugin", verb, name, timeout=60)
-                return {"enable": f"Enabled {name}", "disable": f"Disabled {name}", "uninstall": f"Uninstalled {name}"}[verb]
-
-            if action == "plugin_install":
-                path = str(args.get("path") or "").strip()
-                if not path.startswith("/") or not Path(path).is_dir():
-                    raise SettingsError("Enter the absolute path of a plugin folder")
-                out = await self._agy("plugin", "install", path, timeout=120)
-                return out.splitlines()[-1] if out else "Plugin installed"
-
-            if action == "conversations_compact":
-                out = await self._agy("conversations", "compact", "--yes", timeout=300)
-                return out.splitlines()[-1] if out else "Compacted idle conversations"
 
             if action == "conversations_clean":
                 age = str(args.get("olderThan") or "")
                 if age not in CONVERSATION_AGES:
                     raise SettingsError("Pick how old conversations must be")
-                out = await self._agy("conversations", "clean", "--older-than", age, "--yes", timeout=300)
-                return out.splitlines()[-1] if out else f"Deleted conversations older than {age}"
+                cutoff = time.time() - CONVERSATION_AGES[age] * 86400
+                data = await self._oc_json("GET", "/api/session?limit=500")
+                sessions = data if isinstance(data, list) else []
+                deleted = 0
+                for s in sessions:
+                    if not isinstance(s, dict):
+                        continue
+                    sid = str(s.get("id") or "").strip()
+                    if not sid or not _SESSION_ID_RE.match(sid):
+                        continue
+                    t = s.get("time") if isinstance(s.get("time"), dict) else {}
+                    updated = t.get("updated") or t.get("created")
+                    if not isinstance(updated, (int, float)):
+                        continue
+                    updated_s = updated / 1000.0 if updated > 1e12 else float(updated)
+                    if updated_s >= cutoff:
+                        continue
+                    try:
+                        await self._oc_json("DELETE", f"/api/session/{quote(sid, safe='')}")
+                        deleted += 1
+                    except SettingsError:
+                        continue
+                return f"Deleted {deleted} conversations older than {age}"
 
-            if action in ("remote_start", "remote_stop"):
-                verb = action.split("_", 1)[1]
-                await self._agy("remote-control", verb, timeout=60)
-                return "Remote control started" if verb == "start" else "Remote control stopped"
+            if action == "conversations_compact":
+                data = await self._oc_json("GET", "/api/session?limit=500")
+                sessions = data if isinstance(data, list) else []
+                active_res = await self._oc_json("GET", "/api/session/active")
+                running = set(active_res.keys()) if isinstance(active_res, dict) else set()
+                count = 0
+                for s in sessions:
+                    if not isinstance(s, dict):
+                        continue
+                    sid = str(s.get("id") or "").strip()
+                    if not sid or sid in running or not _SESSION_ID_RE.match(sid):
+                        continue
+                    try:
+                        await self._oc_json("POST", f"/api/session/{quote(sid, safe='')}/compact", {})
+                        count += 1
+                    except SettingsError:
+                        continue
+                return f"Queued compaction for {count} idle conversations"
+
+            if action == "compact":
+                sid = str(args.get("sessionId") or args.get("session") or "").strip()
+                if not _SESSION_ID_RE.match(sid):
+                    raise SettingsError("Missing or invalid sessionId")
+                await self._oc_json("POST", f"/api/session/{quote(sid, safe='')}/compact", {})
+                return "Compaction queued"
+
+            if action == "restart":
+                await self._oc_json("POST", "/api/location/reload", {})
+                return "Reloaded OpenCode"
+
+            if action == "plugin_check":
+                target = str(args.get("target") or "").strip() or None
+                await self._oc_json("POST", "/api/plugin/check", {"target": target})
+                return "Checked plugin updates"
+
+            if action == "plugin_update":
+                raw_targets = args.get("targets")
+                targets = [str(t) for t in raw_targets if str(t).strip()] if isinstance(raw_targets, list) else []
+                if not targets and args.get("name"):
+                    targets = [name_arg()]
+                await self._oc_json("POST", "/api/plugin/update", {"targets": targets})
+                return "Plugins updated"
 
             if action == "cli_update":
-                out = await self._agy("update", timeout=300)
-                return out.splitlines()[-1] if out else "agy is up to date"
-
-            if action == "logout":
-                await self._agy("logout", timeout=30)
-                return "Signed out"
+                version = await self.cli_version()
+                return f"OpenCode {version or 'is running'}. Updates are managed by the add-on."
 
             if action == "addon_restart":
                 await self.restart_addon()
@@ -725,7 +888,7 @@ class SettingsManager:
                 verb = "Enabled" if enabled else "Disabled"
                 detail = str(sync_res.get("detail") or "").strip()
                 if sync_res.get("changed"):
-                    return f"{verb} {slug}. {detail} Restart agy to apply."
+                    return f"{verb} {slug}. {detail} Restart OpenCode to apply."
                 if detail:
                     return f"{verb} {slug}. {detail}"
                 return f"{verb} {slug}."
@@ -740,7 +903,7 @@ class SettingsManager:
                 sync_res = await self.app_mgr.sync_app_mcp(slug, True)
                 detail = str(sync_res.get("detail") or f"No MCP endpoint found on {slug} (/api/mcp or /mcp).")
                 if sync_res.get("changed"):
-                    return f"{detail} Restart agy to apply."
+                    return f"{detail} Restart OpenCode to apply."
                 return detail
 
         raise SettingsError(f"Unknown action: {action}")
@@ -759,33 +922,74 @@ class SettingsManager:
             try:
                 return await coro
             except Exception as exc:
-                errors[key] = str(exc)[:500]
+                errors[key] = _clean_output(str(exc))[:500]
                 return default
 
-        version, mcp, plugins, convs, remote, apps, notify_services = await asyncio.gather(
+        (
+            version,
+            mcp,
+            plugins,
+            skills,
+            commands,
+            convs,
+            usage,
+            stats,
+            models,
+            apps,
+            notify_services,
+        ) = await asyncio.gather(
             safe("version", self.cli_version(), ""),
             safe("mcp", self.mcp_servers(), []),
             safe("plugins", self.plugins(), []),
+            safe("skills", self.skills(), []),
+            safe("commands", self.commands(), []),
             safe("conversations", self.conversations(), {"count": 0, "size": ""}),
-            safe("remote", self.remote_control(), {"active": False, "status": "unknown", "instance": ""}),
+            safe("usage", self.usage(), {}),
+            safe("stats", self.stats(), {}),
+            safe("models", self.model_catalog(), None),
             safe("apps", self.apps(), []),
             safe("notify_services", self.notify_services(), []),
         )
         try:
-            agy = self.agy_settings()
-        except SettingsError as exc:
-            errors["agy"] = str(exc)
-            agy = {}
+            opencode = self.opencode_settings()
+        except Exception as exc:
+            errors["opencode"] = str(exc)[:500]
+            opencode = {}
+        catalog: dict[str, set[str]] | None = None
+        if isinstance(models, list):
+            catalog = {}
+            for m in models:
+                if not isinstance(m, dict):
+                    continue
+                pid = str(m.get("providerID") or "").strip()
+                mid = str(m.get("modelID") or m.get("id") or "").strip()
+                if not pid or not mid:
+                    continue
+                variants = {
+                    str(v.get("id"))
+                    for v in m.get("variants") or []
+                    if isinstance(v, dict) and v.get("id")
+                }
+                catalog[f"{pid}/{mid}"] = variants
+        try:
+            restrictions = self.model_restrictions(catalog)
+        except Exception as exc:
+            errors["model_restrictions"] = str(exc)[:500]
+            restrictions = {}
         return {
-            "agy": agy,
+            "opencode": opencode,
             "addon": self.addon_options(),
             "apps": apps,
             "harness": self.harness(),
+            "model_restrictions": restrictions,
             "version": version,
             "mcp": mcp,
             "plugins": plugins,
+            "skills": skills,
+            "commands": commands,
             "conversations": convs,
-            "remote": remote,
+            "usage": usage,
+            "stats": stats,
             "notify_services": notify_services,
             "errors": errors,
         }

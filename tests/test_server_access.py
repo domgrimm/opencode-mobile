@@ -11,26 +11,50 @@ from pathlib import Path
 from aiohttp import WSMsgType, web
 from aiohttp.test_utils import TestClient, TestServer
 
-APP_DIR = Path(__file__).resolve().parents[1] / "antigravity-mobile" / "app"
+APP_DIR = Path(__file__).resolve().parents[1] / "opencode-mobile" / "app"
 if str(APP_DIR) not in sys.path:
     sys.path.insert(0, str(APP_DIR))
+_FALLBACK = Path("/tmp/opencode/bridge")
+if _FALLBACK.is_dir() and str(_FALLBACK) not in sys.path:
+    sys.path.append(str(_FALLBACK))
 
 import server  # noqa: E402
 from settings_manager import SettingsManager  # noqa: E402
 
 
-class FakeACPClient:
+class FakeOCClient:
     def __init__(self) -> None:
         self.cwd = "/homeassistant"
         self.connected = True
-        self.agent_info = {"name": "agy"}
+        self.agent_info = {"name": "opencode"}
         self.active_session_id = "s-1"
+        self.notifier = None
         self.restarted = 0
         self.modes_set: list[str] = []
         self.configs_set: list[tuple[str, str]] = []
+        self._view_checker = None
+        self.restriction_getter = None
 
-    def subscribe(self, _cb):
+    def subscribe(self, _cb, **_kw):
         return lambda: None
+
+    def set_view_checker(self, checker) -> None:
+        self._view_checker = checker
+
+    def set_model_restrictions(self, getter) -> None:
+        self.restriction_getter = getter
+
+    def check_model_allowed(self, user_id, is_admin, model_ref) -> bool:
+        if is_admin:
+            return True
+        if model_ref in ("default", "ha-safe", "stub/text#low"):
+            return True
+        return False
+
+    def allowed_models(self, user_id, is_admin):
+        if is_admin:
+            return None
+        return ["stub/text#low"]
 
     async def start(self) -> None:
         return None
@@ -44,13 +68,13 @@ class FakeACPClient:
     async def restart(self) -> None:
         self.restarted += 1
 
-    async def set_mode(self, mode_id: str) -> None:
+    async def set_mode(self, mode_id: str, **kwargs) -> None:
         self.modes_set.append(mode_id)
 
-    async def set_config_option(self, config_id: str, value: str) -> None:
+    async def set_config_option(self, config_id: str, value: str, **kwargs) -> None:
         self.configs_set.append((config_id, value))
 
-    def snapshot(self) -> dict:
+    def snapshot(self, **_kwargs) -> dict:
         return {
             "connected": True,
             "workingDir": self.cwd,
@@ -58,11 +82,6 @@ class FakeACPClient:
             "sessions": [],
             "messages": [],
         }
-
-
-class FakeRunner:
-    async def run(self, _argv, _env):
-        return 0, "", ""
 
 
 class FakePoster:
@@ -83,7 +102,7 @@ class IngressAccessControlTests(unittest.IsolatedAsyncioTestCase):
         supervisor_token: str = "tok-sup",
         with_core_ws: bool = True,
         with_ttyd: bool = False,
-    ) -> tuple[TestClient, web.Application, FakeACPClient, SettingsManager, Path, list[dict]]:
+    ) -> tuple[TestClient, web.Application, FakeOCClient, SettingsManager, Path, list[dict]]:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         options_path = Path(tmp.name) / "options.json"
@@ -118,12 +137,12 @@ class IngressAccessControlTests(unittest.IsolatedAsyncioTestCase):
             self.addAsyncCleanup(ttyd_srv.close)
             ttyd_url = str(ttyd_srv.make_url(""))
 
-        fake_acp = FakeACPClient()
+        fake_acp = FakeOCClient()
         mgr = SettingsManager(
-            home=tmp.name,
             options_path=options_path,
+            config_path=Path(tmp.name) / "opencode.json",
+            model_restrictions_path=Path(tmp.name) / "model_restrictions.json",
             supervisor_token=supervisor_token,
-            runner=FakeRunner(),
             http_post=FakePoster(),
         )
         app = server.create_app(acp=fake_acp, ttyd_url=ttyd_url, settings=mgr)
@@ -239,11 +258,12 @@ class IngressAccessControlTests(unittest.IsolatedAsyncioTestCase):
 
         # High-risk commands must be rejected and never reach backend handlers
         blocked_cmds = [
-            {"type": "settings_update", "scope": "addon", "patch": {"enable_ha_mcp": False}},
-            {"type": "settings_update", "scope": "agy", "patch": {"allowNonWorkspaceAccess": True}},
+            {"type": "settings_update", "scope": "addon", "patch": {"ha_mcp": False}},
+            {"type": "settings_update", "scope": "opencode", "patch": {"snapshots": False}},
             {"type": "settings_action", "action": "remote_start"},
             {"type": "restart_acp"},
             {"type": "start_login"},
+            {"type": "providers_list"},
             {"type": "submit_login_code", "code": "abc"},
             {"type": "cancel_login"},
             {"type": "set_mode", "modeId": "turbo"},

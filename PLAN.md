@@ -200,8 +200,9 @@ touches keys the user edited. Changes apply live; OpenCode watches its config.
   allows it.
 - **HA's built-in MCP server mainly exposes Assist actions.** Editing YAML goes through
   OpenCode's file tools on `/homeassistant` and the `ha` CLI.
-- **Paths in `instructions` and `skills` are relative to the config file.** Spike 4 confirms
-  this along with plugin loading.
+- **Paths in `instructions` and `skills` must be absolute.** Spike 4 showed relative paths
+  resolve against the working directory, not the config file.
+- **Memory:** about 140 MB idle and 260 MB after the first prompt (measured in spike 1).
 
 ## 6. Features
 
@@ -386,6 +387,15 @@ with role `manager`, the same folder mappings, and the options `working_director
 Estimates are working days for one developer.
 
 ### Phase 0 — Spikes (1–2 days)
+
+**Done.** All five checks passed against OpenCode v2.6.4; results and the exact API shapes are
+in `SPIKES.md`. Three details differ from the assumptions above and are now the rule:
+
+- Turn end is `session.execution.succeeded`, `.failed` or `.interrupted`. `session.idle` is not
+  emitted.
+- Attachments are sent as `data:` or `file://` URIs, at most 20 MiB each.
+- OpenCode's own web UI works behind the Ingress prefix, so the Desktop tab is a normal
+  Phase 4 feature.
 
 Each ends in a yes/no that is recorded in this file.
 

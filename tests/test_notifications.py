@@ -14,12 +14,15 @@ from unittest import mock
 from aiohttp.test_utils import TestClient, TestServer
 
 ROOT = Path(__file__).resolve().parents[1]
-APP_DIR = ROOT / "antigravity-mobile" / "app"
+APP_DIR = ROOT / "opencode-mobile" / "app"
 if str(APP_DIR) not in sys.path:
     sys.path.insert(0, str(APP_DIR))
+_FALLBACK = Path("/tmp/opencode/bridge")
+if _FALLBACK.is_dir() and str(_FALLBACK) not in sys.path:
+    sys.path.append(str(_FALLBACK))
 
 import server  # noqa: E402
-from acp_client import ACPClient  # noqa: E402
+from oc_client import OCClient  # noqa: E402, F401  (import check: the adapter module must exist)
 from notifier import HANotifier, normalize_notify_service, parse_notify_services  # noqa: E402
 from settings_manager import SettingsError, SettingsManager  # noqa: E402
 
@@ -263,10 +266,10 @@ class NotifierUnitTests(unittest.IsolatedAsyncioTestCase):
         self._write_options({})
         poster = FakePoster()
         mgr = SettingsManager(
-            home=self.tmp.name,
             options_path=self.options,
+            config_path=Path(self.tmp.name) / "opencode.json",
+            model_restrictions_path=Path(self.tmp.name) / "model_restrictions.json",
             supervisor_token="tok",
-            runner=FakeRunner(),
             http_post=poster,
         )
         res = await mgr.update_addon_options({"notify_service": "mobile_app_pixel"})
@@ -310,169 +313,65 @@ class NotifierUnitTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(res["notify_service"], "")
 
 
-class AcpNotificationTests(unittest.IsolatedAsyncioTestCase):
-    async def _make_client(self, notifier: FakeNotifier) -> ACPClient:
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        client = ACPClient(
-            cwd=tmp.name,
-            command=[sys.executable, "-u", "-c", FAKE_ACP],
-            clean_command=[sys.executable, "-u", "-c", "pass"],
-            meta_path=Path(tmp.name) / "meta.json",
-            env=dict(os.environ),
-            notifier=notifier,
-        )
-        await client.start()
-        self.addAsyncCleanup(client.stop)
-        await client.new_session()
-        return client
+class FakeNotifier:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str]] = []
 
-    async def _recv(self, queue: asyncio.Queue, predicate, timeout: float = 4.0) -> dict:
-        async def loop():
-            while True:
-                ev = await queue.get()
-                if predicate(ev):
-                    return ev
+    async def notify(self, title: str, message: str) -> bool:
+        self.calls.append((title, message))
+        return True
 
-        return await asyncio.wait_for(loop(), timeout)
 
-    async def _flush(self, client: ACPClient) -> None:
-        for _ in range(50):
-            tasks = list(client._notify_tasks)
-            if tasks:
-                await asyncio.gather(*tasks, return_exceptions=True)
-            await asyncio.sleep(0.01)
-            if not client._notify_tasks:
-                return
+class FakeOCClient:
+    """Minimal adapter stand-in exposing the view-checker contract used by server.py."""
 
-    async def test_notifies_finished_and_failed_only_when_not_viewed(self) -> None:
-        notifier = FakeNotifier()
-        client = await self._make_client(notifier)
-        queue: asyncio.Queue = asyncio.Queue()
+    def __init__(self, notifier: FakeNotifier | None = None) -> None:
+        self.cwd = "/homeassistant"
+        self.connected = True
+        self.agent_info = {"name": "OpenCode"}
+        self.active_session_id = "sess-1"
+        self.env: dict[str, str] = {}
+        self.notifier = notifier
+        self._view_checker = None
+        self.restriction_getter = None
 
-        async def on_event(ev: dict) -> None:
-            await queue.put(ev)
+    def subscribe(self, _cb, **_kw):
+        return lambda: None
 
-        client.subscribe(on_event)
+    def set_view_checker(self, checker) -> None:
+        self._view_checker = checker
 
-        # Default: active session counts as viewed -> no notification
-        await client.send_prompt("hello")
-        await self._recv(queue, lambda e: e.get("type") == "turn_end")
-        await self._flush(client)
-        self.assertEqual(notifier.calls, [])
+    def set_model_restrictions(self, getter) -> None:
+        self.restriction_getter = getter
 
-        # Hidden / unwatched client -> finished notification
-        client.set_view_checker(lambda sid: False)
-        await client.send_prompt("hello again")
-        await self._recv(queue, lambda e: e.get("type") == "turn_end")
-        await self._flush(client)
-        self.assertEqual(notifier.calls, [("Antigravity", "Finished: New Chat")])
+    def check_model_allowed(self, user_id, is_admin, model_ref) -> bool:
+        return True
 
-        # Viewing again -> no new notification
-        client.set_view_checker(lambda sid: True)
-        await client.send_prompt("hello once more")
-        await self._recv(queue, lambda e: e.get("type") == "turn_end")
-        await self._flush(client)
-        self.assertEqual(len(notifier.calls), 1)
+    def allowed_models(self, user_id, is_admin):
+        return None
 
-        # Failure path also notifies when unwatched
-        client.set_view_checker(lambda sid: False)
-        await client.send_prompt("FAIL")
-        await self._recv(queue, lambda e: e.get("type") == "turn_error")
-        await self._flush(client)
-        self.assertEqual(notifier.calls[-1], ("Antigravity", "Failed: New Chat"))
+    async def start(self) -> None:
+        return None
 
-    async def test_notifies_permission_request_and_ask_question(self) -> None:
-        notifier = FakeNotifier()
-        client = await self._make_client(notifier)
-        client.set_view_checker(lambda sid: False)
-        queue: asyncio.Queue = asyncio.Queue()
+    async def stop(self) -> None:
+        return None
 
-        async def on_event(ev: dict) -> None:
-            await queue.put(ev)
+    async def new_session(self, **_kwargs) -> dict:
+        return {}
 
-        client.subscribe(on_event)
-
-        await client.send_prompt("ASK_PERM")
-        perm_ev = await self._recv(queue, lambda e: e.get("type") == "permission_request")
-        await self._flush(client)
-        self.assertEqual(notifier.calls, [("Antigravity", "Needs approval: New Chat")])
-
-        await client.respond_permission(perm_ev["permission"]["requestId"], "allow_once")
-        await self._recv(queue, lambda e: e.get("type") == "turn_end")
-        await self._flush(client)
-        self.assertIn(("Antigravity", "Finished: New Chat"), notifier.calls)
-
-        notifier.calls.clear()
-        await client.send_prompt("ASK_Q")
-        await self._recv(queue, lambda e: e.get("type") == "turn_end")
-        await self._flush(client)
-        messages = [m for _, m in notifier.calls]
-        self.assertIn("Needs your answer: New Chat", messages)
-        self.assertNotIn("Finished: New Chat", messages)
-
-    async def test_custom_event_toggles_title_and_always_notify(self) -> None:
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        options = Path(tmp.name) / "options.json"
-        options.write_text(
-            json.dumps(
-                {
-                    "notify_services": ["notify.mobile_app_phone", "notify.mobile_app_tablet"],
-                    "notify_title": "Home Bot",
-                    "notify_on_finish": False,
-                    "notify_on_failure": True,
-                    "notify_on_attention": True,
-                    "notify_only_when_away": False,
-                }
-            ),
-            encoding="utf-8",
-        )
-        poster = FakePoster()
-        notifier = HANotifier(options_path=options, supervisor_token="tok", http_post=poster)
-        client = await self._make_client(notifier)
-        queue: asyncio.Queue = asyncio.Queue()
-
-        async def on_event(ev: dict) -> None:
-            await queue.put(ev)
-
-        client.subscribe(on_event)
-
-        # Finish notifications are disabled, even though only_when_away is false
-        await client.send_prompt("hello")
-        await self._recv(queue, lambda e: e.get("type") == "turn_end")
-        await self._flush(client)
-        self.assertEqual(poster.calls, [])
-
-        # Attention notifications fire to every selected device even while viewed
-        await client.send_prompt("ASK_PERM")
-        perm_ev = await self._recv(queue, lambda e: e.get("type") == "permission_request")
-        await self._flush(client)
-        self.assertEqual(
-            [call[0] for call in poster.calls],
-            [
-                "/core/api/services/notify/mobile_app_phone",
-                "/core/api/services/notify/mobile_app_tablet",
-            ],
-        )
-        self.assertEqual(
-            poster.calls[0][1],
-            {"title": "Home Bot", "message": "Needs approval: New Chat"},
-        )
-
-        poster.calls.clear()
-        await client.respond_permission(perm_ev["permission"]["requestId"], "allow_once")
-        await self._recv(queue, lambda e: e.get("type") == "turn_end")
-        await self._flush(client)
-        self.assertEqual(poster.calls, [])
-
-        await client.send_prompt("FAIL")
-        await self._recv(queue, lambda e: e.get("type") == "turn_error")
-        await self._flush(client)
-        self.assertEqual(
-            poster.calls[0][1],
-            {"title": "Home Bot", "message": "Failed: New Chat"},
-        )
+    def snapshot(self, **_kwargs) -> dict:
+        return {
+            "connected": True,
+            "agentInfo": self.agent_info,
+            "workingDir": self.cwd,
+            "sessionId": self.active_session_id,
+            "sessions": [],
+            "configOptions": [],
+            "timeline": [],
+            "queuedPrompts": [],
+            "pendingPermissions": [],
+            "btwItems": [],
+        }
 
 
 class VisibilityWiringTests(unittest.IsolatedAsyncioTestCase):
@@ -483,25 +382,20 @@ class VisibilityWiringTests(unittest.IsolatedAsyncioTestCase):
         options = root / "options.json"
         options.write_text(json.dumps({"notify_service": ""}), encoding="utf-8")
         notifier = FakeNotifier()
-        acp = ACPClient(
-            cwd=str(root),
-            command=[sys.executable, "-u", "-c", FAKE_ACP],
-            clean_command=[sys.executable, "-u", "-c", "pass"],
-            meta_path=root / "meta.json",
-            env=dict(os.environ),
-            notifier=notifier,
-        )
+        client_fake = FakeOCClient(notifier=notifier)
         mgr = SettingsManager(
-            home=str(root),
             options_path=options,
+            config_path=root / "opencode.json",
+            model_restrictions_path=root / "model_restrictions.json",
             supervisor_token="",
-            runner=FakeRunner(),
             http_post=FakePoster(),
         )
         with mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop("SUPERVISOR_TOKEN", None)
-            app = server.create_app(acp=acp, ttyd_url="", settings=mgr)
+            os.environ.pop("OC_PER_USER_CHATS", None)
+            app = server.create_app(acp=client_fake, ttyd_url="", settings=mgr)
 
+        self.assertIs(mgr.notifier, notifier)
         client = TestClient(TestServer(app))
         await client.start_server()
         self.addAsyncCleanup(client.close)
@@ -514,18 +408,17 @@ class VisibilityWiringTests(unittest.IsolatedAsyncioTestCase):
             return predicate()
 
         ws = await client.ws_connect("/ws")
-        self.assertEqual((await ws.receive_json()).get("type") in ("status", "state_sync"), True)
-        self.assertTrue(await wait_until(lambda: bool(acp.active_session_id)))
-        sid = acp.active_session_id
-        self.assertTrue(await wait_until(lambda: acp._view_checker(sid)))
+        self.assertEqual((await ws.receive_json()).get("type"), "state_sync")
+        sid = client_fake.active_session_id
+        self.assertTrue(await wait_until(lambda: bool(client_fake._view_checker(sid))))
 
         # Hidden screen -> not viewed
         await ws.send_json({"type": "set_visible", "visible": False})
-        self.assertTrue(await wait_until(lambda: not acp._view_checker(sid)))
+        self.assertTrue(await wait_until(lambda: not client_fake._view_checker(sid)))
 
         # Visible again -> viewed
         await ws.send_json({"type": "set_visible", "visible": True})
-        self.assertTrue(await wait_until(lambda: acp._view_checker(sid)))
+        self.assertTrue(await wait_until(lambda: client_fake._view_checker(sid)))
 
         await ws.close()
 

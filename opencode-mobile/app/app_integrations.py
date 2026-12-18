@@ -12,7 +12,9 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable
 from urllib.parse import urlsplit
 
-logger = logging.getLogger("antigravity.apps")
+import oc_config
+
+logger = logging.getLogger("opencode.apps")
 
 APP_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,127}$")
 _SAFE_HOSTNAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
@@ -77,7 +79,7 @@ def match_mcp_profile(slug: str) -> AppMcpProfile | None:
 
 
 def generic_mcp_name(slug: str) -> str:
-    """Derive a valid agy MCP server name (<= 64 chars) from an app slug."""
+    """Derive a valid OpenCode MCP server name (<= 64 chars) from an app slug."""
     cleaned = re.sub(r"[^A-Za-z0-9_.-]+", "-", (slug or "").strip().lower()).strip(".-")
     return (cleaned or "app")[:64]
 
@@ -104,7 +106,7 @@ def is_self_app_slug(slug: str, self_slug: str = "") -> bool:
         return True
     if self_slug and norm == self_slug.strip().lower():
         return True
-    return norm == "antigravity_mobile" or norm.endswith("_antigravity_mobile")
+    return norm == "opencode_mobile" or norm.endswith("_opencode_mobile")
 
 
 def validate_app_slug(slug: Any) -> str:
@@ -216,9 +218,12 @@ def _is_internal_addon_url(url: str) -> bool:
 
 
 def _has_custom_mcp_fields(entry: dict[str, Any]) -> bool:
-    if entry.get("headers") or entry.get("command") or entry.get("args") or entry.get("env"):
+    """Return True when an OpenCode `mcp.servers` entry was hand-edited beyond a plain remote URL."""
+    if entry.get("headers") or entry.get("oauth") or entry.get("command") or entry.get("args") or entry.get("environment"):
         return True
-    return not set(entry.keys()).issubset({"disabled", "serverUrl"})
+    if str(entry.get("type") or "remote") != "remote":
+        return True
+    return not set(entry.keys()).issubset({"type", "url", "disabled"})
 
 
 class AppIntegrationManager:
@@ -228,20 +233,18 @@ class AppIntegrationManager:
         self,
         *,
         config_dir: Path,
+        config_path: Path | None = None,
         supervisor_url: str = "http://supervisor",
         supervisor_token: str = "",
         http_get: HttpGet | None = None,
         mcp_probe: McpProbe | None = None,
     ) -> None:
         self.config_dir = Path(config_dir)
+        self.config_path = Path(config_path) if config_path is not None else self.config_dir / "opencode.json"
         self.supervisor_url = supervisor_url.rstrip("/")
         self.supervisor_token = supervisor_token.strip()
         self._http_get = http_get or self._default_http_get
         self._mcp_probe = mcp_probe or self._default_mcp_probe
-
-    @property
-    def mcp_config_path(self) -> Path:
-        return self.config_dir / "mcp_config.json"
 
     @property
     def managed_mcp_path(self) -> Path:
@@ -288,7 +291,7 @@ class AppIntegrationManager:
             "params": {
                 "protocolVersion": "2025-03-26",
                 "capabilities": {},
-                "clientInfo": {"name": "antigravity-mobile-probe", "version": "1.6.0"},
+                "clientInfo": {"name": "opencode-mobile-probe", "version": "2.0.0"},
             },
         }
         headers = {
@@ -308,15 +311,18 @@ class AppIntegrationManager:
             return 0
 
     def _read_mcp_servers(self) -> tuple[dict[str, Any], dict[str, Any]]:
-        data = _read_json_dict(self.mcp_config_path)
-        servers = data.get("mcpServers")
+        data = oc_config.load_config(self.config_path)
+        mcp = data.get("mcp")
+        servers = mcp.get("servers") if isinstance(mcp, dict) else None
         if not isinstance(servers, dict):
             servers = {}
         return data, servers
 
     def _save_mcp_servers(self, data: dict[str, Any], servers: dict[str, Any]) -> None:
-        data["mcpServers"] = servers
-        _write_json_atomic(self.mcp_config_path, data)
+        mcp = data.get("mcp") if isinstance(data.get("mcp"), dict) else {}
+        mcp["servers"] = servers
+        data["mcp"] = mcp
+        oc_config.save_config(data, self.config_path)
 
     def _read_managed_mcp(self) -> tuple[bool, dict[str, str]]:
         if not self.managed_mcp_path.is_file():
@@ -376,7 +382,7 @@ class AppIntegrationManager:
     ) -> bool:
         if not isinstance(entry, dict) or _has_custom_mcp_fields(entry):
             return False
-        url = str(entry.get("serverUrl") or "").strip()
+        url = str(entry.get("url") or "").strip()
         if not url:
             return False
         if managed_map is not None and mcp_name in managed_map:
@@ -466,7 +472,7 @@ class AppIntegrationManager:
             if profile is not None:
                 entry = mcp_servers.get(profile.mcp_name)
                 wired = isinstance(entry, dict) and not bool(entry.get("disabled", False))
-                mcp_url = str(entry.get("serverUrl") or "") if isinstance(entry, dict) else ""
+                mcp_url = str(entry.get("url") or "") if isinstance(entry, dict) else ""
                 mcp_info = {
                     "name": profile.mcp_name,
                     "label": profile.label,
@@ -476,9 +482,9 @@ class AppIntegrationManager:
             else:
                 g_name = generic_mcp_name(slug)
                 entry = mcp_servers.get(g_name)
-                if isinstance(entry, dict) and _is_internal_addon_url(str(entry.get("serverUrl") or "")):
+                if isinstance(entry, dict) and _is_internal_addon_url(str(entry.get("url") or "")):
                     wired = not bool(entry.get("disabled", False))
-                    mcp_url = str(entry.get("serverUrl") or "")
+                    mcp_url = str(entry.get("url") or "")
                     mcp_info = {
                         "name": g_name,
                         "label": str(item.get("name") or slug),
@@ -581,10 +587,10 @@ class AppIntegrationManager:
                         "status": "custom_preserved",
                         "changed": False,
                         "mcpName": mcp_name,
-                        "url": _mask_url(str(existing_entry.get("serverUrl") or url)),
+                        "url": _mask_url(str(existing_entry.get("url") or url)),
                         "detail": f"Preserved custom {mcp_name} MCP configuration.",
                     }
-                new_entry = {"disabled": False, "serverUrl": url}
+                new_entry = {"type": "remote", "url": url}
                 changed = existing_entry != new_entry
                 servers[mcp_name] = new_entry
                 if changed:
@@ -656,7 +662,7 @@ class AppIntegrationManager:
                 continue
             if _has_custom_mcp_fields(entry):
                 continue
-            url = str(entry.get("serverUrl") or "").strip()
+            url = str(entry.get("url") or "").strip()
             if has_managed_file:
                 if name in managed_map and managed_map[name] == url:
                     servers.pop(name, None)
@@ -677,9 +683,9 @@ class AppIntegrationManager:
 
 
 async def _cli_sync() -> int:
-    options_path = Path(os.environ.get("HA_OPTIONS_PATH", "/data/options.json"))
-    home = Path(os.environ.get("HOME") or "/root")
-    config_dir = Path(os.environ.get("AGY_CONFIG_DIR") or (home / ".gemini" / "config"))
+    options_path = Path(os.environ.get("OC_OPTIONS_PATH") or os.environ.get("HA_OPTIONS_PATH", "/data/options.json"))
+    config_dir = Path(os.environ.get("OPENCODE_CONFIG_DIR") or oc_config.CONFIG_PATH.parent)
+    config_path = Path(os.environ.get("OC_CONFIG_PATH") or oc_config.CONFIG_PATH)
     token = os.environ.get("SUPERVISOR_TOKEN", "").strip()
     raw = _read_json_dict(options_path)
     raw_allowed = raw.get("allowed_apps")
@@ -691,7 +697,7 @@ async def _cli_sync() -> int:
         logger.warning("Ignoring invalid allowed_apps in options.json: %s", exc)
         return 0
 
-    mgr = AppIntegrationManager(config_dir=config_dir, supervisor_token=token)
+    mgr = AppIntegrationManager(config_dir=config_dir, config_path=config_path, supervisor_token=token)
     results = await mgr.sync_all_allowed(allowed)
     for res in results:
         if res.get("detail"):

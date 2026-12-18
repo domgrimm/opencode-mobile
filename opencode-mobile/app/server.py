@@ -1,4 +1,4 @@
-"""Mobile-first Home Assistant Ingress web server & ACP WebSocket bridge."""
+"""Mobile-first Home Assistant Ingress web server & OpenCode WebSocket bridge."""
 
 from __future__ import annotations
 
@@ -15,16 +15,16 @@ from typing import Any
 import aiohttp
 from aiohttp import WSMsgType, web
 
-from acp_client import ACPClient
-from login_manager import LoginManager
 from notifier import HANotifier
-from settings_manager import SettingsError, SettingsManager
+from oc_client import OCClient
+from providers import ProviderLogin
+from settings_manager import SettingsError, SettingsManager, load_model_restrictions
 
 logging.basicConfig(
     level=os.environ.get("LOG_LEVEL", "INFO").upper(),
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
 )
-logger = logging.getLogger("antigravity.server")
+logger = logging.getLogger("opencode.server")
 
 APP_DIR = Path(__file__).resolve().parent
 STATIC_DIR = APP_DIR / "static"
@@ -75,6 +75,7 @@ _ADMIN_ONLY_WS_COMMANDS = frozenset({
     "start_login",
     "submit_login_code",
     "cancel_login",
+    "providers_list",
 })
 
 
@@ -84,7 +85,7 @@ def _is_per_user_chats_enabled(settings_mgr: SettingsManager | None) -> bool:
         addon_opts = settings_mgr.addon_options()
         if "per_user_chats" in addon_opts and addon_opts.get("per_user_chats") is not None:
             return bool(addon_opts.get("per_user_chats"))
-    return os.environ.get("AGY_PER_USER_CHATS", "false").strip().lower() == "true"
+    return os.environ.get("OC_PER_USER_CHATS", "false").strip().lower() == "true"
 
 
 def _allowed_non_admin_entries(settings_mgr: SettingsManager) -> set[str]:
@@ -92,7 +93,7 @@ def _allowed_non_admin_entries(settings_mgr: SettingsManager) -> set[str]:
     addon_opts = settings_mgr.addon_options()
     raw: Any = addon_opts.get("allowed_non_admin_users")
     if raw is None:
-        env_val = os.environ.get("AGY_ALLOWED_NON_ADMIN_USERS")
+        env_val = os.environ.get("OC_ALLOWED_NON_ADMIN_USERS")
         if env_val:
             try:
                 raw = json.loads(env_val)
@@ -232,7 +233,7 @@ def _forbidden_response(request: web.Request, *, terminal_only: bool = False) ->
         msg = (
             "Administrator access is required to use the Terminal tab."
             if terminal_only
-            else "Administrator approval is required to use Antigravity Mobile."
+            else "Administrator approval is required to use OpenCode Mobile."
         )
         return web.json_response({"error": msg}, status=403)
     if terminal_only:
@@ -251,10 +252,10 @@ def _forbidden_response(request: web.Request, *, terminal_only: bool = False) ->
         text=(
             "<html><body style='font-family:system-ui;background:#0f1419;color:#e6edf3;padding:24px'>"
             "<h3>Administrator access required</h3>"
-            "<p>Access to Antigravity Mobile is restricted to Home Assistant administrators "
+            "<p>Access to OpenCode Mobile is restricted to Home Assistant administrators "
             "unless your user account is explicitly listed in <code>allowed_non_admin_users</code>.</p>"
             "<p>Ask a Home Assistant administrator to add your exact username or user ID in "
-            "Settings → Apps → Antigravity Mobile → Configuration.</p></body></html>"
+            "Settings → Apps → OpenCode Mobile → Configuration.</p></body></html>"
         ),
     )
 
@@ -289,7 +290,7 @@ async def _security_and_cache_middleware(
 ) -> web.StreamResponse:
     if (
         os.environ.get("SUPERVISOR_TOKEN", "").strip()
-        and os.environ.get("AGY_ALLOW_NON_INGRESS", "").strip().lower() != "true"
+        and os.environ.get("OC_ALLOW_NON_INGRESS", "").strip().lower() != "true"
     ):
         remote = (request.remote or "").strip()
         if remote and remote not in _INGRESS_ALLOWED_PEERS:
@@ -303,17 +304,167 @@ async def _security_and_cache_middleware(
     return resp
 
 
+def _model_ref_from_value(value: Any) -> str:
+    if isinstance(value, str):
+        return value.strip()
+    if isinstance(value, dict):
+        provider = str(value.get("providerID") or value.get("provider") or "").strip()
+        model_id = str(value.get("id") or value.get("modelID") or value.get("model") or "").strip()
+        variant = str(value.get("variant") or "").strip()
+        if provider and model_id:
+            return f"{provider}/{model_id}" + (f"#{variant}" if variant else "")
+    return ""
+
+
+def _current_model_ref(client: Any, user_id: str | None, session_id: str | None) -> str:
+    if client is None:
+        return ""
+    snap: Any = None
+    try:
+        if session_id and hasattr(client, "snapshot"):
+            snap = client.snapshot(session_id=session_id, user_id=user_id, is_admin=False)
+        elif hasattr(client, "snapshot"):
+            snap = client.snapshot()
+    except TypeError:
+        try:
+            snap = client.snapshot()
+        except Exception:
+            return ""
+    except Exception:
+        return ""
+    if not isinstance(snap, dict):
+        return ""
+    for opt in snap.get("configOptions") or []:
+        if isinstance(opt, dict) and opt.get("id") == "model":
+            ref = _model_ref_from_value(opt.get("currentValue"))
+            if ref:
+                return ref
+    return _model_ref_from_value(snap.get("model"))
+
+
+def _model_allowed(client: Any, user_id: str | None, is_admin: bool, model_ref: str) -> bool:
+    if is_admin:
+        return True
+    ref = (model_ref or "").strip()
+    if not ref:
+        return True
+    checker = getattr(client, "check_model_allowed", None)
+    if not callable(checker):
+        return True
+    try:
+        return bool(checker(user_id or "", False, ref))
+    except Exception as exc:
+        logger.warning("Model restriction check failed for %s: %s", ref, exc)
+        return False
+
+
+def _model_allowlist_for(client: Any, user_id: str | None, is_admin: bool) -> list[str] | None:
+    if is_admin:
+        return None
+    fn = getattr(client, "allowed_models", None)
+    if not callable(fn):
+        return None
+    try:
+        allowed = fn(user_id or "", False)
+    except Exception as exc:
+        logger.warning("Could not load allowed models for user: %s", exc)
+        return []
+    if allowed is None:
+        return None
+    if isinstance(allowed, str):
+        return [allowed]
+    return [str(item) for item in allowed if str(item).strip()]
+
+
+def _restriction_denial(
+    client: Any,
+    data: dict[str, Any],
+    user_id: str | None,
+    cur_sid: str | None,
+) -> str | None:
+    cmd = data.get("type")
+    if cmd == "set_mode":
+        mode_id = str(data.get("modeId") or "default").strip() or "default"
+        if not _model_allowed(client, user_id, False, mode_id):
+            return f"Mode '{mode_id}' is not allowed for your account."
+        return None
+    if cmd == "set_config":
+        config_id = str(data.get("configId") or "").strip().lower()
+        value = str(data.get("value") or "").strip()
+        if config_id == "model":
+            if not _model_allowed(client, user_id, False, value):
+                return f"Model '{value}' is not allowed for your account."
+        elif config_id in ("thought_level", "effort", "variant"):
+            current = _current_model_ref(client, user_id, cur_sid)
+            base = current.split("#", 1)[0]
+            candidate = f"{base}#{value}" if base and value else base
+            if not candidate or not _model_allowed(client, user_id, False, candidate):
+                return f"Model effort '{value}' is not allowed for your account."
+        return None
+    if cmd == "new_session":
+        raw_model = data.get("model") if data.get("model") is not None else data.get("modelId")
+        model_ref = _model_ref_from_value(raw_model)
+        if model_ref and not _model_allowed(client, user_id, False, model_ref):
+            return f"Model '{model_ref}' is not allowed for your account."
+        mode_id = str(data.get("modeId") or "").strip()
+        if mode_id and not _model_allowed(client, user_id, False, mode_id):
+            return f"Mode '{mode_id}' is not allowed for your account."
+        return None
+    return None
+
+
+def _attach_connection_state(
+    snap: dict[str, Any],
+    client: Any,
+    login_mgr: Any,
+    user_id: str | None,
+    is_admin: bool,
+) -> dict[str, Any]:
+    login_snap = login_mgr.snapshot() if login_mgr is not None and hasattr(login_mgr, "snapshot") else {}
+    snap["login"] = login_snap
+    snap["providers"] = list(login_snap.get("providers") or [])
+    allowlist = _model_allowlist_for(client, user_id, is_admin)
+    snap["modelAllowlist"] = allowlist
+    snap["allowedModels"] = allowlist
+    snap["isAdmin"] = is_admin
+    return snap
+
+
 def create_app(
-    acp: ACPClient | None = None,
+    acp: OCClient | None = None,
     ttyd_url: str | None = None,
     settings: SettingsManager | None = None,
+    *,
+    model_restrictions_path: str | Path | None = None,
 ) -> web.Application:
-    work_dir = os.environ.get("AGY_WORK_DIR", "/homeassistant")
-    default_mode = os.environ.get("AGY_DEFAULT_MODE", "default")
-    allow_turbo = os.environ.get("AGY_ALLOW_TURBO", "false").strip().lower() == "true"
-    client = acp or ACPClient(cwd=work_dir, default_mode=default_mode, allow_turbo=allow_turbo)
-    login_mgr = LoginManager()
-    settings_mgr = settings or SettingsManager(agy_command=[client._agy_binary()], env=client.env)
+    work_dir = os.environ.get("OC_WORK_DIR", "/homeassistant")
+    default_mode = os.environ.get("OC_DEFAULT_MODE", "default")
+    allow_turbo = (
+        os.environ.get("OC_ALLOW_FULL_AUTO") or os.environ.get("OC_ALLOW_TURBO") or "false"
+    ).strip().lower() == "true"
+    client = acp or OCClient(cwd=work_dir, default_mode=default_mode, allow_turbo=allow_turbo)
+    login_mgr = ProviderLogin()
+    settings_mgr = settings or SettingsManager(oc_client=client)
+    restrictions_path = (
+        Path(model_restrictions_path)
+        if model_restrictions_path is not None
+        else Path(
+            os.environ.get("MODEL_RESTRICTIONS_PATH")
+            or getattr(settings_mgr, "model_restrictions_path", "/data/model_restrictions.json")
+        )
+    )
+    if hasattr(client, "set_model_restrictions"):
+        # OCClient expects getter(user_id) -> list["provider/model#variant"], read fresh
+        # on every check so admin edits apply live.
+        def _restrictions_getter(user_id: str | None) -> list[str]:
+            data = load_model_restrictions(restrictions_path)
+            record = data.get((user_id or "").strip()) if isinstance(data, dict) else None
+            if not isinstance(record, dict):
+                return []
+            entries = record.get("entries")
+            return [str(e) for e in entries] if isinstance(entries, list) else []
+
+        client.set_model_restrictions(_restrictions_getter)
     if ttyd_url is None:
         ttyd_url = os.environ.get("TTYD_UPSTREAM", "http://127.0.0.1:7682")
     terminal_upstream = ttyd_url.rstrip("/")
@@ -412,16 +563,24 @@ def create_app(
         app_inst["http_client"] = aiohttp.ClientSession(
             timeout=aiohttp.ClientTimeout(total=None, sock_connect=10)
         )
-        # Try initial ACP connection in background so UI loads instantly even if agy is updating
-        async def _boot_acp() -> None:
+        if hasattr(login_mgr, "http_client"):
+            login_mgr.http_client = app_inst["http_client"]
+
+        # Try initial OpenCode connection in background so UI loads instantly while it starts
+        async def _boot_client() -> None:
             try:
                 await client.start()
                 if not client.active_session_id and not bool(app_inst["per_user_state"]["active"]):
                     await client.new_session()
             except Exception as exc:
-                logger.warning("Initial ACP boot deferred: %s", exc)
+                logger.warning("Initial OpenCode boot deferred: %s", exc)
+            if hasattr(login_mgr, "refresh_providers"):
+                try:
+                    await login_mgr.refresh_providers()
+                except Exception:
+                    pass
 
-        app_inst["boot_task"] = asyncio.create_task(_boot_acp(), name="acp-boot")
+        app_inst["boot_task"] = asyncio.create_task(_boot_client(), name="oc-boot")
 
     async def on_cleanup(app_inst: web.Application) -> None:
         boot_task = app_inst.get("boot_task")
@@ -494,13 +653,15 @@ def create_app(
         return web.FileResponse(path=file_path, headers=headers)
 
     async def handle_health(_request: web.Request) -> web.Response:
+        # Never awaits upstream: the Supervisor watchdog must get a fast 200 even while
+        # OpenCode is starting or restarting. `connected` reflects the adapter's readiness.
         return web.json_response(
             {
                 "ok": True,
-                "connected": client.connected,
-                "agentInfo": client.agent_info,
-                "workingDir": client.cwd,
-                "sessionId": client.active_session_id,
+                "connected": bool(getattr(client, "connected", False)),
+                "agentInfo": getattr(client, "agent_info", {}) or {},
+                "workingDir": getattr(client, "cwd", work_dir),
+                "sessionId": getattr(client, "active_session_id", None),
                 "terminalEnabled": bool(terminal_upstream),
             }
         )
@@ -604,8 +765,7 @@ def create_app(
                     snap_obj = client.snapshot(session_id=None, user_id=user_id, is_admin=is_admin)
             else:
                 snap_obj = client.snapshot()
-            snap_obj["login"] = login_mgr.snapshot()
-            snap_obj["isAdmin"] = is_admin
+            _attach_connection_state(snap_obj, client, login_mgr, user_id, is_admin)
             await send_json({"type": "state_sync", "state": snap_obj})
             unsubscribe = _subscribe_for_mode(new_per_user)
             if client.connected:
@@ -628,7 +788,7 @@ def create_app(
         }
 
         try:
-            # Ensure ACP is connected and has an active session on first connect
+            # Ensure OpenCode is connected and has an active session on first connect
             if not client.connected:
                 try:
                     await client.start()
@@ -649,8 +809,7 @@ def create_app(
                         await send_json({"type": "error", "error": str(exc)})
                 snap = client.snapshot()
 
-            snap["login"] = login_mgr.snapshot()
-            snap["isAdmin"] = is_admin
+            _attach_connection_state(snap, client, login_mgr, user_id, is_admin)
             await send_json({"type": "state_sync", "state": snap})
             unsubscribe = _subscribe_for_mode(bool(app["per_user_state"]["active"]))
 
@@ -822,8 +981,8 @@ def create_app(
 
 
 async def _dispatch_ws_command(
-    client: ACPClient,
-    login_mgr: LoginManager,
+    client: OCClient,
+    login_mgr: ProviderLogin,
     broadcast_all: Any,
     send_json: Any,
     data: dict[str, Any],
@@ -854,12 +1013,21 @@ async def _dispatch_ws_command(
             ):
                 await send_json({"type": "error", "error": "Administrator access is required for this action."})
                 return
+            denial = _restriction_denial(client, data, user_id, cur_sid)
+            if denial:
+                await send_json({"type": "error", "error": denial})
+                return
         if cmd in ("settings_get", "settings_update", "settings_action"):
             if settings_mgr is None:
                 await send_json({"type": "error", "error": "Settings are not available"})
                 return
             await _handle_settings_command(
-                settings_mgr, send_json, cmd, data, on_addon_updated=on_addon_updated
+                settings_mgr,
+                send_json,
+                cmd,
+                data,
+                on_addon_updated=on_addon_updated,
+                is_admin=is_admin,
             )
             return
         if cmd == "set_visible":
@@ -875,28 +1043,64 @@ async def _dispatch_ws_command(
                 snap = client.snapshot(session_id=cur_sid, user_id=uid_scope, is_admin=is_admin)
             else:
                 snap = client.snapshot()
-            snap["login"] = login_mgr.snapshot()
-            snap["isAdmin"] = is_admin
+            _attach_connection_state(snap, client, login_mgr, user_id, is_admin)
             await send_json({"type": "state_sync", "state": snap})
+        elif cmd == "providers_list":
+            error = ""
+            providers: list[dict[str, Any]] = []
+            if hasattr(login_mgr, "list_providers"):
+                try:
+                    providers = await login_mgr.list_providers()
+                except Exception as exc:
+                    error = str(exc)[:300]
+            else:
+                providers = list((login_mgr.snapshot() or {}).get("providers") or [])
+            payload: dict[str, Any] = {"type": "providers_list", "providers": providers}
+            if error:
+                payload["error"] = error
+            await send_json(payload)
         elif cmd == "start_login":
-            asyncio.create_task(login_mgr.start(broadcast_all), name="ws-start-login")
-        elif cmd == "submit_login_code":
             async def _on_login_success() -> None:
-                client.auth_required = False
+                if hasattr(client, "auth_required"):
+                    client.auth_required = False
                 await client.restart()
                 if per_user:
                     created = await client.new_session(user_id=uid_scope, is_admin=is_admin)
                     new_sid = created.get("sessionId") or created.get("activeSessionId")
                     if set_user_sid is not None:
                         set_user_sid(new_sid)
-                    created["login"] = login_mgr.snapshot()
-                    created["isAdmin"] = is_admin
+                    _attach_connection_state(created, client, login_mgr, user_id, is_admin)
+                    await send_json({"type": "state_sync", "state": created})
+                else:
+                    await client.new_session()
+
+            asyncio.create_task(
+                login_mgr.start(
+                    broadcast_all,
+                    str(data.get("providerId") or ""),
+                    str(data.get("methodId") or ""),
+                    on_success=_on_login_success,
+                ),
+                name="ws-start-login",
+            )
+        elif cmd == "submit_login_code":
+            async def _on_login_success() -> None:
+                if hasattr(client, "auth_required"):
+                    client.auth_required = False
+                await client.restart()
+                if per_user:
+                    created = await client.new_session(user_id=uid_scope, is_admin=is_admin)
+                    new_sid = created.get("sessionId") or created.get("activeSessionId")
+                    if set_user_sid is not None:
+                        set_user_sid(new_sid)
+                    _attach_connection_state(created, client, login_mgr, user_id, is_admin)
                     await send_json({"type": "state_sync", "state": created})
                 else:
                     await client.new_session()
 
             asyncio.create_task(
                 login_mgr.submit_code(
+                    str(data.get("attemptId") or ""),
                     str(data.get("code") or ""),
                     broadcast_all,
                     on_success=_on_login_success,
@@ -904,7 +1108,7 @@ async def _dispatch_ws_command(
                 name="ws-submit-login-code",
             )
         elif cmd == "cancel_login":
-            await login_mgr.cancel(broadcast_all)
+            await login_mgr.cancel(str(data.get("attemptId") or ""), broadcast_all)
         elif cmd == "list_sessions":
             if per_user:
                 sessions = await client.list_sessions(user_id=uid_scope, is_admin=is_admin)
@@ -912,20 +1116,22 @@ async def _dispatch_ws_command(
                 sessions = await client.list_sessions()
             await send_json({"type": "sessions_list", "sessions": sessions})
         elif cmd == "new_session":
+            model_arg = data.get("model")
+            extra_model = {"model": model_arg} if model_arg is not None else {}
             if per_user:
                 snap = await client.new_session(
                     mode_id=data.get("modeId"),
                     user_id=uid_scope,
                     is_admin=is_admin,
+                    **extra_model,
                 )
                 new_sid = snap.get("sessionId") or snap.get("activeSessionId")
                 if set_user_sid is not None:
                     set_user_sid(new_sid)
-                snap["login"] = login_mgr.snapshot()
-                snap["isAdmin"] = is_admin
+                _attach_connection_state(snap, client, login_mgr, user_id, is_admin)
                 await send_json({"type": "state_sync", "state": snap})
             else:
-                await client.new_session(mode_id=data.get("modeId"))
+                await client.new_session(mode_id=data.get("modeId"), **extra_model)
         elif cmd == "load_session":
             sid = data.get("sessionId")
             if not sid:
@@ -940,8 +1146,7 @@ async def _dispatch_ws_command(
                 )
                 if set_user_sid is not None:
                     set_user_sid(sid)
-                snap["login"] = login_mgr.snapshot()
-                snap["isAdmin"] = is_admin
+                _attach_connection_state(snap, client, login_mgr, user_id, is_admin)
                 await send_json({"type": "state_sync", "state": snap})
             else:
                 await client.load_session(sid, title=data.get("title"))
@@ -973,8 +1178,7 @@ async def _dispatch_ws_command(
                             if set_user_sid is not None:
                                 set_user_sid(None)
                             snap = client.snapshot(session_id=None, user_id=uid_scope, is_admin=is_admin)
-                    snap["login"] = login_mgr.snapshot()
-                    snap["isAdmin"] = is_admin
+                    _attach_connection_state(snap, client, login_mgr, user_id, is_admin)
                     await send_json({"type": "state_sync", "state": snap})
             else:
                 sessions = await client.delete_session(sid)
@@ -1026,8 +1230,7 @@ async def _dispatch_ws_command(
                 if set_user_sid is not None:
                     set_user_sid(res["sessionId"])
                 snap = res["snapshot"]
-                snap["login"] = login_mgr.snapshot()
-                snap["isAdmin"] = is_admin
+                _attach_connection_state(snap, client, login_mgr, user_id, is_admin)
                 await send_json({"type": "state_sync", "state": snap})
             else:
                 res = await client.fork_session(
@@ -1104,8 +1307,7 @@ async def _dispatch_ws_command(
                     target_sid = created.get("sessionId") or created.get("activeSessionId")
                     if set_user_sid is not None:
                         set_user_sid(target_sid)
-                    created["login"] = login_mgr.snapshot()
-                    created["isAdmin"] = is_admin
+                    _attach_connection_state(created, client, login_mgr, user_id, is_admin)
                     await send_json({"type": "state_sync", "state": created})
                 res = await client.send_prompt(
                     text=str(data.get("text") or ""),
@@ -1156,8 +1358,7 @@ async def _dispatch_ws_command(
                     target_sid = created.get("sessionId") or created.get("activeSessionId")
                     if set_user_sid is not None:
                         set_user_sid(target_sid)
-                    created["login"] = login_mgr.snapshot()
-                    created["isAdmin"] = is_admin
+                    _attach_connection_state(created, client, login_mgr, user_id, is_admin)
                     await send_json({"type": "state_sync", "state": created})
                 await client.start_btw(
                     question,
@@ -1188,8 +1389,7 @@ async def _dispatch_ws_command(
                 if set_user_sid is not None:
                     set_user_sid(res["sessionId"])
                 snap = res["snapshot"]
-                snap["login"] = login_mgr.snapshot()
-                snap["isAdmin"] = is_admin
+                _attach_connection_state(snap, client, login_mgr, user_id, is_admin)
                 await send_json({"type": "state_sync", "state": snap})
             else:
                 res = await client.promote_btw(btw_id)
@@ -1243,8 +1443,7 @@ async def _dispatch_ws_command(
                 new_sid = created.get("sessionId") or created.get("activeSessionId")
                 if set_user_sid is not None:
                     set_user_sid(new_sid)
-                created["login"] = login_mgr.snapshot()
-                created["isAdmin"] = is_admin
+                _attach_connection_state(created, client, login_mgr, user_id, is_admin)
                 await send_json({"type": "state_sync", "state": created})
             else:
                 await client.new_session()
@@ -1270,6 +1469,8 @@ async def _handle_settings_command(
     cmd: str,
     data: dict[str, Any],
     on_addon_updated: Any = None,
+    *,
+    is_admin: bool = True,
 ) -> None:
     """Settings screen commands. Results always end with a fresh `settings_state`."""
     message = ""
@@ -1278,12 +1479,12 @@ async def _handle_settings_command(
         if cmd == "settings_update":
             scope = data.get("scope")
             patch = data.get("patch") or {}
-            if scope == "agy":
-                mgr.update_agy_settings(patch)
-                if list(patch.keys()) == ["model"]:
-                    message = "Saved default model. New chats will use it automatically."
-                else:
-                    message = "Saved to settings.json. Restart agy to apply."
+            if scope == "opencode":
+                mgr.update_opencode_settings(patch)
+                message = "Saved OpenCode settings. Changes apply immediately."
+            elif scope == "model_restrictions":
+                mgr.update_model_restrictions(patch)
+                message = "Saved model and effort restrictions."
             elif scope == "addon":
                 await mgr.update_addon_options(patch)
                 if on_addon_updated is not None:
@@ -1320,13 +1521,16 @@ async def _handle_settings_command(
                 "action": data.get("action") or data.get("scope"),
             }
         )
-    await send_json({"type": "settings_state", "settings": await mgr.snapshot()})
+    settings = await mgr.snapshot()
+    if not is_admin:
+        settings.pop("model_restrictions", None)
+    await send_json({"type": "settings_state", "settings": settings})
 
 
 def main() -> None:
     port = int(os.environ.get("PORT", "7681"))
     host = os.environ.get("HOST", "0.0.0.0")
-    logger.info("Starting Antigravity Mobile web server on %s:%s", host, port)
+    logger.info("Starting OpenCode Mobile web server on %s:%s", host, port)
     web.run_app(create_app(), host=host, port=port, access_log=None)
 
 

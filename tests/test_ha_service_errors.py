@@ -1,4 +1,4 @@
-"""Tests for truthful error reporting in ha-api and the slash-command router hook."""
+"""Tests for truthful error reporting in ha-api."""
 
 from __future__ import annotations
 
@@ -15,9 +15,8 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer
 
 ROOT = Path(__file__).resolve().parents[1]
-ADDON = ROOT / "antigravity-mobile"
+ADDON = ROOT / "opencode-mobile"
 HA_API_BIN = ADDON / "rootfs" / "usr" / "local" / "bin" / "ha-api"
-ROUTER = ADDON / "harness" / "hooks" / "user_prompt_router.sh"
 
 
 class HaServiceErrorTests(unittest.IsolatedAsyncioTestCase):
@@ -83,9 +82,8 @@ class HaServiceErrorTests(unittest.IsolatedAsyncioTestCase):
         )
 
     def test_scripts_have_valid_syntax(self) -> None:
-        for script in (HA_API_BIN, ROUTER):
-            res = subprocess.run(["bash", "-n", str(script)], capture_output=True, text=True)
-            self.assertEqual(res.returncode, 0, f"Syntax error in {script}: {res.stderr}")
+        res = subprocess.run(["bash", "-n", str(HA_API_BIN)], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, f"Syntax error in {HA_API_BIN}: {res.stderr}")
 
     async def test_toggle_reports_changed_state_and_rejects_missing_entity(self) -> None:
         rc, out, err = await self._run_ha_api("toggle", "light.kitchen")
@@ -131,64 +129,6 @@ class HaServiceErrorTests(unittest.IsolatedAsyncioTestCase):
         rc, out, err = await self._run_ha_api("logs", "--level", "zzz-no-match")
         self.assertEqual(rc, 0, err)
         self.assertEqual(out.strip(), "")
-
-    def _write_router_inputs(self, prompt: str, fake_ha_api_body: str) -> tuple[dict[str, str], Path]:
-        root = Path(self.tmp.name)
-        transcript = root / "transcript.jsonl"
-        transcript.write_text(
-            json.dumps({"type": "USER_INPUT", "content": f"<USER_REQUEST>{prompt}</USER_REQUEST>"}) + "\n",
-            encoding="utf-8",
-        )
-        bin_dir = root / "bin"
-        bin_dir.mkdir(exist_ok=True)
-        fake = bin_dir / "ha-api"
-        fake.write_text("#!/usr/bin/env bash\n" + fake_ha_api_body, encoding="utf-8")
-        fake.chmod(fake.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-        env = {
-            **self.env,
-            "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}",
-        }
-        return env, transcript
-
-    def _run_router(self, env: dict[str, str], transcript: Path) -> str:
-        res = subprocess.run(
-            ["bash", str(ROUTER)],
-            input=json.dumps({"transcriptPath": str(transcript)}),
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=15,
-        )
-        self.assertEqual(res.returncode, 0, res.stderr)
-        payload = json.loads(res.stdout)
-        return payload["injectSteps"][0]["systemMessage"]["systemMessage"]
-
-    def test_router_reports_failure_instead_of_false_success(self) -> None:
-        env, transcript = self._write_router_inputs(
-            "/toggle light.missing",
-            'echo "Error: Home Assistant rejected light.toggle: entity missing" >&2\nexit 1\n',
-        )
-        msg = self._run_router(env, transcript)
-        self.assertIn("Router Failed", msg)
-        self.assertIn("light.missing", msg)
-        self.assertNotIn("toggled successfully", msg.lower())
-
-    def test_router_reports_success_when_command_succeeds(self) -> None:
-        env, transcript = self._write_router_inputs(
-            "/toggle light.kitchen",
-            'echo \'{"entity_id":"light.kitchen","state":"off"}\'\nexit 0\n',
-        )
-        msg = self._run_router(env, transcript)
-        self.assertIn("Router Executed", msg)
-        self.assertIn('"state":"off"', msg)
-
-    def test_router_reports_missing_ha_api_as_failure(self) -> None:
-        env, transcript = self._write_router_inputs("turn off switch.fan", "exit 0\n")
-        # Remove fake bin from PATH so `command -v ha-api` fails
-        env["PATH"] = "/usr/bin:/bin"
-        msg = self._run_router(env, transcript)
-        self.assertIn("Router Failed", msg)
-        self.assertIn("ha-api command not found", msg)
 
 
 if __name__ == "__main__":

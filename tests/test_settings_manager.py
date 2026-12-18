@@ -1,43 +1,113 @@
-"""Tests for SettingsManager and the Settings WebSocket commands."""
+"""Tests for SettingsManager (OpenCode config, add-on options, REST actions)."""
 
 from __future__ import annotations
 
 import json
-import os
 import stat
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
-APP_DIR = Path(__file__).resolve().parents[1] / "antigravity-mobile" / "app"
-sys.path.insert(0, str(APP_DIR))
+APP_DIR = Path(__file__).resolve().parents[1] / "opencode-mobile" / "app"
+if str(APP_DIR) not in sys.path:
+    sys.path.insert(0, str(APP_DIR))
+_FALLBACK = Path("/tmp/opencode/bridge")
+if _FALLBACK.is_dir() and str(_FALLBACK) not in sys.path:
+    sys.path.append(str(_FALLBACK))
 
+import oc_config  # noqa: E402
 from app_integrations import AppIntegrationManager  # noqa: E402
-from settings_manager import SettingsError, SettingsManager, _mask_url  # noqa: E402
-
-MCP_TABLE = (
-    "NAME            TYPE   STATUS    COMMAND/URL\n"
-    "home-assistant  http   enabled   http://supervisor/core/api/mcp\n"
-    "secret          http   disabled  https://example.com/private_abcdefghijklmnopqrstuv?key=1\n"
-    "github          stdio  enabled   npx -y @github/mcp-server\n"
+from settings_manager import (  # noqa: E402
+    SettingsError,
+    SettingsManager,
+    _mask_url,
+    load_model_restrictions,
+    save_model_restrictions,
 )
 
 
-class FakeRunner:
-    """Records agy argument lists and replies from a table of canned outputs."""
+class FakeOCApi:
+    """Records REST calls against a canned OpenCode API."""
 
-    def __init__(self, replies: dict[tuple[str, ...], tuple[int, str, str]] | None = None) -> None:
-        self.calls: list[list[str]] = []
-        self.replies = replies or {}
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str, object]] = []
+        self.fail_paths: dict[str, tuple[int, dict]] = {}
+        now_ms = int(time.time() * 1000)
+        self.info = {"version": "2.6.4", "pid": 1, "urls": [], "paths": {"tmp": "/tmp"}}
+        self.mcp = [
+            {"name": "home-assistant", "status": {"status": "connected"}, "title": "Home Assistant"},
+            {"name": "secret", "status": {"status": "failed", "error": "boom"}},
+            {"name": "github", "status": {"status": "disabled"}},
+        ]
+        self.plugins = [
+            {
+                "id": "ha-harness",
+                "source": {"type": "local", "path": "/data/.config/opencode/plugins/ha-harness/index.ts"},
+                "state": {"status": "active"},
+                "features": {},
+            },
+            {
+                "source": {"type": "package", "target": "opencode-foo", "version": "1.2.0"},
+                "state": {"status": "failed", "error": "load failed"},
+                "features": {},
+            },
+        ]
+        self.skills = [
+            {"id": "ha-automations", "name": "ha-automations", "description": "Build automations", "path": "/x", "content": ""}
+        ]
+        self.commands = [{"name": "review", "description": "Review code"}, {"name": "workflow"}]
+        self.sessions = [
+            {"id": "sess-old", "time": {"created": now_ms - 60 * 86400 * 1000, "updated": now_ms - 60 * 86400 * 1000}},
+            {"id": "sess-new", "time": {"created": now_ms, "updated": now_ms}},
+            {"id": "sess-active", "time": {"created": now_ms, "updated": now_ms}},
+        ]
+        self.active = {"sess-active": {"type": "running"}}
+        self.models = [
+            {"id": "text", "modelID": "text", "providerID": "stub", "variants": [{"id": "high"}]}
+        ]
+        self.usage = {"groups": [{"buckets": [{"remaining_fraction": 0.5}]}]}
+        self.stats = {"totalSessions": 3}
 
-    async def __call__(self, args: list[str], timeout: float) -> tuple[int, str, str]:
-        self.calls.append(args)
-        key = tuple(args[1:])
-        for prefix, reply in self.replies.items():
-            if key[: len(prefix)] == prefix:
-                return reply
-        return (0, "", "")
+    async def __call__(self, method: str, path: str, body):
+        self.calls.append((method, path, body))
+        base = path.split("?", 1)[0]
+        if base in self.fail_paths:
+            return self.fail_paths[base]
+        if method == "GET":
+            if path == "/api/info":
+                return 200, self.info
+            if path == "/api/mcp":
+                return 200, {"location": {}, "data": self.mcp}
+            if path == "/api/plugin":
+                return 200, {"location": {}, "data": self.plugins}
+            if path == "/api/skill":
+                return 200, {"location": {}, "data": self.skills}
+            if path == "/api/command":
+                return 200, {"location": {}, "data": self.commands}
+            if path.startswith("/api/session?"):
+                return 200, {"data": self.sessions, "cursor": {}}
+            if path == "/api/session/active":
+                return 200, {"data": self.active}
+            if path == "/api/model":
+                return 200, {"location": {}, "data": self.models}
+            if path.startswith("/api/experimental/usage/limits"):
+                return 200, {"location": {}, "data": self.usage}
+            if path.startswith("/api/experimental/session/stats"):
+                return 200, {"data": self.stats}
+            return 404, {"message": "not found"}
+        if method in ("POST", "PUT", "DELETE", "PATCH"):
+            if path == "/api/location/reload":
+                return 204, None
+            if path.startswith("/api/plugin/"):
+                return 200, {"data": {}}
+            if path.startswith("/api/session/") and path.endswith("/compact"):
+                return 200, {"data": {}}
+            if "/api/experimental/mcp/" in path:
+                return 204, None
+            return 200, {"data": {}}
+        return 404, {"message": "not found"}
 
 
 class FakePoster:
@@ -54,18 +124,21 @@ class FakePoster:
 class SettingsManagerTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
-        self.home = Path(self.tmp.name) / "home"
-        self.cli_dir = self.home / ".gemini" / "antigravity-cli"
-        self.cli_dir.mkdir(parents=True)
-        self.options = Path(self.tmp.name) / "options.json"
-        self.runner = FakeRunner()
+        self.root = Path(self.tmp.name)
+        self.home = self.root / "home"
+        self.home.mkdir()
+        self.config_dir = self.root / "opencode-config"
+        self.config_path = self.config_dir / "opencode.json"
+        self.options = self.root / "options.json"
+        self.restrictions = self.root / "model_restrictions.json"
         self.poster = FakePoster()
+        self.oc_api = FakeOCApi()
 
     def tearDown(self) -> None:
         self.tmp.cleanup()
 
-    def make(self, token: str = "tok") -> SettingsManager:
-        async def fake_get(path: str) -> tuple[int, dict | list]:
+    def make(self, token: str = "tok", **kwargs) -> SettingsManager:
+        async def fake_get(path: str):
             if path == "/core/api/services":
                 return (
                     200,
@@ -83,87 +156,134 @@ class SettingsManagerTests(unittest.IsolatedAsyncioTestCase):
                         }
                     ],
                 )
-            return (200, {"data": {"addons": []}})
+            if path == "/addons":
+                return 200, {"data": {"addons": []}}
+            return 404, {"message": "Not found"}
 
         app_mgr = AppIntegrationManager(
-            config_dir=self.home / ".gemini" / "config",
+            config_dir=self.config_dir,
+            config_path=self.config_path,
             supervisor_token=token,
             http_get=fake_get,
         )
-        return SettingsManager(
-            home=self.home,
-            options_path=self.options,
-            agy_command=["agy"],
-            supervisor_token=token,
-            runner=self.runner,
-            http_post=self.poster,
-            http_get=fake_get,
-            app_mgr=app_mgr,
+        kwargs.setdefault("options_path", self.options)
+        kwargs.setdefault("config_path", self.config_path)
+        kwargs.setdefault("model_restrictions_path", self.restrictions)
+        kwargs.setdefault("supervisor_token", token)
+        kwargs.setdefault("http_post", self.poster)
+        kwargs.setdefault("http_get", fake_get)
+        kwargs.setdefault("oc_api", self.oc_api)
+        kwargs.setdefault("app_mgr", app_mgr)
+        return SettingsManager(**kwargs)
+
+    # -- opencode config ---------------------------------------------------
+
+    def test_update_opencode_settings_preserves_unknown_and_addon_keys(self) -> None:
+        self.config_path.parent.mkdir(parents=True, exist_ok=True)
+        self.config_path.write_text(
+            json.dumps(
+                {
+                    "somethingNew": {"a": 1},
+                    "theme": "dark",
+                    "default_agent": "ha-safe",
+                    "permissions": [{"action": "shell", "resource": "*", "effect": "ask"}],
+                    "compaction": {"auto": True, "keep": {"tokens": 1000}},
+                }
+            )
         )
-
-    # -- settings.json -----------------------------------------------------
-
-    def test_update_agy_settings_preserves_unknown_keys(self) -> None:
-        path = self.cli_dir / "settings.json"
-        path.write_text(json.dumps({"enableTerminalSandbox": False, "somethingNew": {"a": 1}, "permissions": {"allow": ["read_file(*)"], "deny": ["x(y)"]}}))
         mgr = self.make()
-        view = mgr.update_agy_settings(
+        view = mgr.opencode_settings()
+        self.assertEqual(view["share"], "manual")
+        self.assertTrue(view["snapshots"])
+        self.assertEqual(view["compaction"], {"auto": True, "keep": {"tokens": 1000}})
+
+        updated = mgr.update_opencode_settings(
             {
-                "allowNonWorkspaceAccess": True,
-                "runningLightSpeed": "fast",
-                "additionalDirectories": ["/share", "/share", "  "],
-                "permissionsAllow": ["read_file(*)", "command(ha core check)"],
-                "model": "Gemini 4 Neon (High)",
+                "model": "stub/text#high",
+                "share": "disabled",
+                "snapshots": False,
+                "compaction": {"background": False, "buffer": "80%"},
+                "tool_output": {"max_lines": 500},
             }
         )
-        saved = json.loads(path.read_text())
+        saved = json.loads(self.config_path.read_text())
         self.assertEqual(saved["somethingNew"], {"a": 1})
-        self.assertEqual(saved["permissions"]["deny"], ["x(y)"])
-        self.assertEqual(saved["permissions"]["allow"], ["read_file(*)", "command(ha core check)"])
-        self.assertEqual(saved["additionalDirectories"], ["/share"])
-        self.assertIs(saved["enableTerminalSandbox"], False)
-        self.assertEqual(view["runningLightSpeed"], "fast")
-        self.assertEqual(view["model"], "Gemini 4 Neon (High)")
+        self.assertEqual(saved["theme"], "dark")
+        self.assertEqual(saved["default_agent"], "ha-safe")
+        self.assertEqual(saved["permissions"], [{"action": "shell", "resource": "*", "effect": "ask"}])
+        self.assertEqual(saved["model"], "stub/text#high")
+        self.assertEqual(saved["share"], "disabled")
+        self.assertFalse(saved["snapshots"])
+        self.assertEqual(saved["compaction"], {"auto": True, "keep": {"tokens": 1000}, "background": False, "buffer": "80%"})
+        self.assertEqual(saved["tool_output"], {"max_lines": 500})
+        self.assertEqual(updated["model"], "stub/text#high")
+        self.assertEqual(stat.S_IMODE(self.config_path.stat().st_mode), 0o600)
 
-        mgr.update_agy_settings({"runningLightSpeed": ""})
-        self.assertNotIn("runningLightSpeed", json.loads(path.read_text()))
+        # Clearing model removes the key
+        mgr.update_opencode_settings({"model": ""})
+        self.assertNotIn("model", json.loads(self.config_path.read_text()))
 
-    def test_update_agy_settings_rejects_bad_input(self) -> None:
+    def test_update_opencode_settings_rejects_bad_input(self) -> None:
         mgr = self.make()
-        with self.assertRaises(SettingsError):
-            mgr.update_agy_settings({"permissionsAllow": ["rm -rf /"]})
-        with self.assertRaises(SettingsError):
-            mgr.update_agy_settings({"trustedWorkspaces": ["relative/path"]})
-        with self.assertRaises(SettingsError):
-            mgr.update_agy_settings({"enableTerminalSandbox": True})
-        with self.assertRaises(SettingsError):
-            mgr.update_agy_settings({"notASetting": 1})
-        with self.assertRaises(SettingsError):
-            mgr.update_agy_settings({"allowNonWorkspaceAccess": "yes"})
-        self.assertFalse((self.cli_dir / "settings.json").exists())
+        for patch in (
+            {"permissions": []},  # add-on owned
+            {"default_agent": "plan"},
+            {"notASetting": 1},
+            {"model": "not a model"},
+            {"share": "public"},
+            {"snapshots": "yes"},
+            {"compaction": {"auto": "yes"}},
+            {"compaction": {"unknown": True}},
+            {"tool_output": {"max_lines": 0}},
+            {"tool_output": {"max_lines": True}},
+            {"tool_output": {"bogus": 1}},
+        ):
+            with self.subTest(patch=patch):
+                with self.assertRaises(SettingsError):
+                    mgr.update_opencode_settings(patch)
+        self.assertFalse(self.config_path.exists())
 
     # -- add-on options ----------------------------------------------------
 
     async def test_addon_options_merge_and_post_to_supervisor(self) -> None:
-        self.options.write_text(json.dumps({"enable_ha_mcp": True, "gemini_api_key": "secret", "execution_mode": "default"}))
+        self.options.write_text(
+            json.dumps(
+                {
+                    "ha_mcp": True,
+                    "event_token": "secret-token",
+                    "execution_mode": "default",
+                    "allow_full_auto": False,
+                    "backup_retention_days": 14,
+                }
+            )
+        )
         mgr = self.make()
         view = mgr.addon_options()
-        self.assertTrue(view["gemini_api_key_set"])
-        self.assertNotIn("gemini_api_key", view)
+        self.assertTrue(view["event_token_set"])
+        self.assertNotIn("event_token", view)
         self.assertTrue(view["available"])
 
-        await mgr.update_addon_options({"enable_ha_mcp": False, "execution_mode": "plan"})
+        await mgr.update_addon_options({"ha_mcp": False, "execution_mode": "plan", "backup_retention_days": 30})
         path, payload = self.poster.calls[-1]
         self.assertEqual(path, "/addons/self/options")
-        self.assertEqual(payload["options"], {"enable_ha_mcp": False, "gemini_api_key": "secret", "execution_mode": "plan"})
+        self.assertEqual(
+            payload["options"],
+            {
+                "ha_mcp": False,
+                "event_token": "secret-token",
+                "execution_mode": "plan",
+                "allow_full_auto": False,
+                "backup_retention_days": 30,
+            },
+        )
         self.assertEqual(stat.S_IMODE(self.options.stat().st_mode), 0o600)
 
         with self.assertRaises(SettingsError):
             await mgr.update_addon_options({"execution_mode": "yolo"})
         with self.assertRaises(SettingsError):
-            await mgr.update_addon_options({"execution_mode": "turbo"})
+            await mgr.update_addon_options({"execution_mode": "auto"})
         with self.assertRaises(SettingsError):
-            await mgr.update_addon_options({"allow_turbo_mode": True})
+            await mgr.update_addon_options({"allow_full_auto": True})
         with self.assertRaises(SettingsError):
             await mgr.update_addon_options({"enable_terminal_tab": False})
         with self.assertRaises(SettingsError):
@@ -172,144 +292,185 @@ class SettingsManagerTests(unittest.IsolatedAsyncioTestCase):
             await mgr.update_addon_options({"unknown": True})
         with self.assertRaises(SettingsError):
             await mgr.update_addon_options({"working_directory": "relative"})
+        with self.assertRaises(SettingsError):
+            await mgr.update_addon_options({"backup_retention_days": 0})
+        with self.assertRaises(SettingsError):
+            await mgr.update_addon_options({"backup_retention_days": True})
 
-        self.options.write_text(json.dumps({"allow_turbo_mode": True, "execution_mode": "default"}))
-        updated = await mgr.update_addon_options({"execution_mode": "turbo"})
-        self.assertEqual(updated["execution_mode"], "turbo")
-
-    def test_write_json_atomic_enforces_0600_permissions(self) -> None:
-        path = self.cli_dir / "settings.json"
-        path.write_text("{}")
-        os.chmod(path, 0o644)
-        self.make().update_agy_settings({"allowNonWorkspaceAccess": True})
-        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
-
-        self.options.write_text(json.dumps({"allow_turbo_mode": False, "enable_terminal_tab": True}))
-        os.chmod(self.options, 0o644)
-        view = self.make().addon_options()
-        self.assertFalse(view["allow_turbo_mode"])
-        self.assertTrue(view["enable_terminal_tab"])
+        self.options.write_text(json.dumps({"allow_full_auto": True, "execution_mode": "default"}))
+        updated = await mgr.update_addon_options({"execution_mode": "auto"})
+        self.assertEqual(updated["execution_mode"], "auto")
 
     async def test_addon_options_need_supervisor(self) -> None:
         mgr = self.make(token="")
         self.assertFalse(mgr.addon_options()["available"])
         with self.assertRaises(SettingsError):
-            await mgr.update_addon_options({"enable_ha_mcp": False})
+            await mgr.update_addon_options({"ha_mcp": False})
         self.poster.status = 400
         with self.assertRaises(SettingsError):
-            await self.make().update_addon_options({"enable_ha_mcp": False})
+            await self.make().update_addon_options({"ha_mcp": False})
 
-    # -- CLI ---------------------------------------------------------------
+    def test_write_json_atomic_enforces_0600_permissions(self) -> None:
+        save_model_restrictions({"u-a": {"name": "a", "entries": ["stub/text#high"]}}, self.restrictions)
+        self.assertEqual(stat.S_IMODE(self.restrictions.stat().st_mode), 0o600)
 
-    async def test_snapshot_parses_cli_output(self) -> None:
-        self.runner.replies = {
-            ("--version",): (0, "1.5.30\n", ""),
-            ("mcp", "list"): (0, MCP_TABLE, ""),
-            ("plugin", "list", "--json"): (0, json.dumps([{"name": "p1", "version": "1.0", "enabled": False}]), ""),
-            ("conversations", "list"): (0, "Saved conversations: 48 (total 214.0 MB)\n\nID  SIZE\n", ""),
-            ("remote-control", "status"): (0, "Daemon status: inactive\n", ""),
-        }
+        self.options.write_text(json.dumps({"allow_full_auto": False, "enable_terminal_tab": True}))
+        os_chmod = self.options.chmod
+        os_chmod(0o644)
+        view = self.make().addon_options()
+        self.assertFalse(view["allow_full_auto"])
+        self.assertTrue(view["enable_terminal_tab"])
+
+    # -- models / restrictions --------------------------------------------
+
+    def test_restrictions_loader_round_trip(self) -> None:
+        save_model_restrictions({"u-a": {"name": "Alice", "entries": ["stub/text#high"]}}, self.restrictions)
+        loaded = load_model_restrictions(self.restrictions)
+        self.assertEqual(loaded, {"u-a": {"name": "Alice", "entries": ["stub/text#high"]}})
+
+    # -- REST snapshot -----------------------------------------------------
+
+    async def test_snapshot_builds_sections_from_rest(self) -> None:
+        save_model_restrictions(
+            {"u-alice": {"name": "alice", "entries": ["stub/text#high", "stub/missing#low"]}},
+            self.restrictions,
+        )
         snap = await self.make().snapshot()
-        self.assertEqual(snap["version"], "1.5.30")
-        names = [s["name"] for s in snap["mcp"]]
-        self.assertEqual(names, ["home-assistant", "secret", "github"])
-        secret = snap["mcp"][1]
-        self.assertFalse(secret["enabled"])
-        self.assertNotIn("abcdefghij", secret["target"])
-        self.assertNotIn("key=1", secret["target"])
-        self.assertEqual(snap["mcp"][2]["target"], "npx -y @github/mcp-server")
-        self.assertEqual(snap["plugins"], [{"name": "p1", "version": "1.0", "source": "", "description": "", "enabled": False}])
-        self.assertEqual(snap["conversations"], {"count": 48, "size": "214.0 MB"})
-        self.assertFalse(snap["remote"]["active"])
+        self.assertEqual(snap["version"], "2.6.4")
+        self.assertEqual([s["name"] for s in snap["mcp"]], ["home-assistant", "secret", "github"])
+        self.assertTrue(snap["mcp"][0]["enabled"])
+        self.assertEqual(snap["mcp"][1]["status"], "failed")
+        self.assertEqual(snap["mcp"][1]["error"], "boom")
+        self.assertFalse(snap["mcp"][2]["enabled"])
         self.assertEqual(
-            snap["notify_services"],
+            snap["plugins"],
             [
                 {
-                    "slug": "mobile_app_pixel_8",
-                    "service": "notify.mobile_app_pixel_8",
-                    "name": "Mobile app · Pixel 8",
-                    "description": "Send a notification to Pixel 8",
+                    "name": "ha-harness",
+                    "version": "",
+                    "source": "/data/.config/opencode/plugins/ha-harness/index.ts",
+                    "description": "",
+                    "enabled": True,
+                    "status": "active",
                 },
                 {
-                    "slug": "notify",
-                    "service": "notify.notify",
-                    "name": "All notify services",
-                    "description": "",
-                },
-                {
-                    "slug": "persistent_notification",
-                    "service": "notify.persistent_notification",
-                    "name": "Home Assistant notifications",
-                    "description": "",
+                    "name": "opencode-foo",
+                    "version": "1.2.0",
+                    "source": "opencode-foo",
+                    "description": "load failed",
+                    "enabled": False,
+                    "status": "failed",
                 },
             ],
         )
+        self.assertEqual(snap["skills"], [{"name": "ha-automations", "description": "Build automations"}])
+        self.assertEqual(
+            snap["commands"],
+            [{"name": "review", "description": "Review code"}, {"name": "workflow", "description": ""}],
+        )
+        self.assertEqual(snap["conversations"], {"count": 3, "size": ""})
+        self.assertEqual(snap["usage"], {"groups": [{"buckets": [{"remaining_fraction": 0.5}]}]})
+        self.assertEqual(snap["stats"], {"totalSessions": 3})
+        self.assertEqual(snap["model_restrictions"]["u-alice"]["entries"], ["stub/text#high"])
+        self.assertEqual(snap["model_restrictions"]["u-alice"]["invalid"], ["stub/missing#low"])
+        self.assertIn("opencode", snap)
+        self.assertIn("addon", snap)
+        self.assertIn("harness", snap)
+        self.assertEqual(
+            [s["service"] for s in snap["notify_services"]],
+            ["notify.mobile_app_pixel_8", "notify.notify", "notify.persistent_notification"],
+        )
         self.assertEqual(snap["errors"], {})
 
-    async def test_remote_control_parses_background_process_status(self) -> None:
-        self.runner.replies = {
-            ("remote-control", "status"): (
-                0,
-                "Daemon status: active (background process, PID 4242)\n"
-                "Instance name: dev-server (find it at https://antigravity.google.com)\n"
-                "Signed in as: user@example.com\n",
-                "",
-            ),
-        }
-        snap = await self.make().snapshot()
-        self.assertEqual(snap["remote"], {"active": True, "status": "active", "instance": "dev-server"})
-        self.assertEqual(snap["errors"], {})
-
-        self.runner.replies = {
-            ("remote-control", "status"): (
-                0,
-                "Daemon status: active\n"
-                "Instance name: not assigned yet; the daemon generates one on its first start.\n",
-                "",
-            ),
-        }
-        remote = await self.make().remote_control()
-        self.assertEqual(remote, {"active": True, "status": "active", "instance": ""})
-
-    async def test_snapshot_reports_cli_errors_per_section(self) -> None:
-        self.runner.replies = {("mcp", "list"): (1, "", "boom")}
+    async def test_snapshot_reports_errors_per_section(self) -> None:
+        self.oc_api.fail_paths = {"/api/mcp": (500, {"message": "Authorization: Bearer topsecret rejected"})}
         snap = await self.make().snapshot()
         self.assertEqual(snap["mcp"], [])
-        self.assertIn("boom", snap["errors"]["mcp"])
+        self.assertIn("mcp", snap["errors"])
+        self.assertNotIn("topsecret", snap["errors"]["mcp"])
+        self.assertIn("[REDACTED]", snap["errors"]["mcp"])
 
-    async def test_actions_build_exact_argument_lists(self) -> None:
+    # -- actions -----------------------------------------------------------
+
+    async def test_mcp_actions_use_opencode_rest(self) -> None:
         mgr = self.make()
         await mgr.run_action("mcp_disable", {"name": "github"})
-        await mgr.run_action("mcp_add", {"name": "api", "target": "https://example.com/mcp", "headers": ["Authorization: Bearer x"]})
-        await mgr.run_action("mcp_add", {"name": "gh", "target": "docker run -i ghcr.io/github/mcp", "env": ["GITHUB_TOKEN=abc"]})
-        await mgr.run_action("conversations_clean", {"olderThan": "30d"})
-        await mgr.run_action("remote_start")
+        await mgr.run_action("mcp_enable", {"name": "github"})
+        await mgr.run_action("mcp_remove", {"name": "github"})
+        await mgr.run_action(
+            "mcp_add",
+            {"name": "api", "target": "https://example.com/mcp", "headers": ["Authorization: Bearer x"]},
+        )
+        await mgr.run_action(
+            "mcp_add",
+            {"name": "gh", "target": "docker run -i ghcr.io/github/mcp", "env": ["GITHUB_TOKEN=abc"]},
+        )
+        calls = [(m, p, b) for (m, p, b) in self.oc_api.calls if "/api/experimental/mcp/" in p]
         self.assertEqual(
-            self.runner.calls,
+            calls,
             [
-                ["agy", "mcp", "disable", "github"],
-                ["agy", "mcp", "add", "--header", "Authorization: Bearer x", "api", "https://example.com/mcp"],
-                ["agy", "mcp", "add", "--env", "GITHUB_TOKEN=abc", "gh", "--", "docker", "run", "-i", "ghcr.io/github/mcp"],
-                ["agy", "conversations", "clean", "--older-than", "30d", "--yes"],
-                ["agy", "remote-control", "start"],
+                ("POST", "/api/experimental/mcp/github/disconnect", {}),
+                ("POST", "/api/experimental/mcp/github/connect", {}),
+                ("DELETE", "/api/experimental/mcp/github", None),
+                (
+                    "PUT",
+                    "/api/experimental/mcp/api",
+                    {"config": {"type": "remote", "url": "https://example.com/mcp", "headers": {"Authorization": "Bearer x"}}},
+                ),
+                (
+                    "PUT",
+                    "/api/experimental/mcp/gh",
+                    {
+                        "config": {
+                            "type": "local",
+                            "command": ["docker", "run", "-i", "ghcr.io/github/mcp"],
+                            "environment": {"GITHUB_TOKEN": "abc"},
+                        }
+                    },
+                ),
             ],
         )
+
+    async def test_conversation_and_maintenance_actions(self) -> None:
+        mgr = self.make()
+        msg = await mgr.run_action("conversations_clean", {"olderThan": "30d"})
+        self.assertIn("Deleted 1", msg)
+        deleted = [p for (m, p, _b) in self.oc_api.calls if m == "DELETE"]
+        self.assertEqual(deleted, ["/api/session/sess-old"])
+
+        msg = await mgr.run_action("conversations_compact")
+        self.assertIn("2", msg)
+        compacted = [p for (m, p, _b) in self.oc_api.calls if m == "POST" and p.endswith("/compact")]
+        self.assertEqual(compacted, ["/api/session/sess-old/compact", "/api/session/sess-new/compact"])
+
+        await mgr.run_action("compact", {"sessionId": "sess-new"})
+        self.assertEqual(self.oc_api.calls[-1][:2], ("POST", "/api/session/sess-new/compact"))
+        await mgr.run_action("restart")
+        self.assertEqual(self.oc_api.calls[-1][:2], ("POST", "/api/location/reload"))
+        await mgr.run_action("plugin_update", {"targets": ["opencode-foo"]})
+        self.assertEqual(self.oc_api.calls[-1], ("POST", "/api/plugin/update", {"targets": ["opencode-foo"]}))
+        await mgr.run_action("plugin_check", {"target": "opencode-foo"})
+        self.assertEqual(self.oc_api.calls[-1], ("POST", "/api/plugin/check", {"target": "opencode-foo"}))
+        msg = await mgr.run_action("cli_update")
+        self.assertIn("2.6.4", msg)
+        await mgr.run_action("addon_restart")
+        self.assertEqual(self.poster.calls[-1][0], "/addons/self/restart")
 
     async def test_actions_reject_bad_input(self) -> None:
         mgr = self.make()
         for action, args in [
             ("mcp_remove", {"name": "../etc"}),
             ("mcp_remove", {"name": "--all"}),
-            ("plugin_enable", {"name": "a b"}),
+            ("mcp_enable", {"name": "a b"}),
             ("conversations_clean", {"olderThan": "1s"}),
-            ("plugin_install", {"path": "relative"}),
+            ("compact", {"sessionId": "../bad"}),
             ("mcp_add", {"name": "x", "target": "https://a", "headers": ["bad header"]}),
+            ("mcp_add", {"name": "x", "target": "https://a", "env": ["BAD"]}),
             ("rm_everything", {}),
         ]:
-            with self.subTest(action=action):
+            with self.subTest(action=action, args=args):
                 with self.assertRaises(SettingsError):
                     await mgr.run_action(action, args)
-        self.assertEqual(self.runner.calls, [])
 
     async def test_mcp_add_gates_stdio_when_terminal_tab_disabled(self) -> None:
         self.options.write_text(json.dumps({"enable_terminal_tab": False}))
@@ -317,27 +478,36 @@ class SettingsManagerTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(SettingsError):
             await mgr.run_action("mcp_add", {"name": "gh", "target": "npx -y @github/mcp-server"})
         await mgr.run_action("mcp_add", {"name": "api", "target": "https://example.com/mcp"})
-        self.assertEqual(self.runner.calls, [["agy", "mcp", "add", "api", "https://example.com/mcp"]])
+        self.assertEqual(
+            [c for c in self.oc_api.calls if "/api/experimental/mcp/api" in c[1]],
+            [("PUT", "/api/experimental/mcp/api", {"config": {"type": "remote", "url": "https://example.com/mcp"}})],
+        )
 
-    async def test_failed_cli_call_raises_with_redacted_message(self) -> None:
-        self.runner.replies = {("mcp", "remove"): (1, "", "Authorization: Bearer abc123 rejected")}
+    async def test_failed_rest_call_raises_with_redacted_message(self) -> None:
+        self.oc_api.fail_paths = {"/api/experimental/mcp/x": (400, {"message": "Authorization: Bearer abc123 rejected"})}
         with self.assertRaises(SettingsError) as ctx:
             await self.make().run_action("mcp_remove", {"name": "x"})
         self.assertNotIn("abc123", str(ctx.exception))
 
+    async def test_notify_test_action(self) -> None:
+        self.options.write_text(json.dumps({"notify_services": ["notify.mobile_app_a", "notify.mobile_app_b"]}))
+        mgr = self.make()
+        from notifier import HANotifier
+
+        poster = FakePoster()
+        mgr.notifier = HANotifier(options_path=self.options, supervisor_token="tok", http_post=poster)
+        message = await mgr.run_action("notify_test")
+        self.assertEqual(message, "Test notification sent to 2 devices.")
+        self.assertEqual(poster.calls[-1][0], "/core/api/services/notify/mobile_app_b")
+
     # -- harness -----------------------------------------------------------
 
-    def test_harness_lists_skills_rules_and_hooks(self) -> None:
-        cfg = self.home / ".gemini" / "config"
-        (cfg / "skills" / "ha-automations").mkdir(parents=True)
-        (cfg / "skills" / "ha-automations" / "SKILL.md").write_text("---\nname: ha-automations\ndescription: Build automations\n---\nBody")
-        (cfg / "rules").mkdir()
-        (cfg / "rules" / "ha-yaml-standards.md").write_text("x")
-        (cfg / "hooks.json").write_text(json.dumps({"ha-pre-edit-safety": {"PreToolUse": [{"matcher": "edit_file|write_file", "hooks": []}]}}))
+    def test_harness_reports_plugin_installation(self) -> None:
         h = self.make().harness()
-        self.assertEqual(h["skills"], [{"name": "ha-automations", "description": "Build automations"}])
-        self.assertEqual(h["rules"], ["ha-yaml-standards"])
-        self.assertEqual(h["hooks"], [{"name": "ha-pre-edit-safety", "events": [{"event": "PreToolUse", "matcher": "edit_file|write_file"}]}])
+        self.assertFalse(h["installed"])
+        (self.config_dir / "plugins" / "ha-harness").mkdir(parents=True)
+        h = self.make().harness()
+        self.assertTrue(h["installed"])
 
     def test_mask_url(self) -> None:
         self.assertEqual(_mask_url("http://supervisor/core/api/mcp"), "http://supervisor/core/api/mcp")
@@ -350,7 +520,31 @@ class SettingsWebSocketCommandTests(unittest.IsolatedAsyncioTestCase):
 
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        mgr = SettingsManager(home=tmp.name, options_path=Path(tmp.name) / "o.json", supervisor_token="", runner=FakeRunner(), http_post=FakePoster())
+        root = Path(tmp.name)
+        options = root / "o.json"
+        options.write_text("{}", encoding="utf-8")
+        api = FakeOCApi()
+
+        async def fake_get(path: str):
+            if path == "/addons":
+                return 200, {"data": {"addons": []}}
+            return 200, []
+
+        mgr = SettingsManager(
+            options_path=options,
+            config_path=root / "opencode.json",
+            model_restrictions_path=root / "model_restrictions.json",
+            supervisor_token="",
+            http_post=FakePoster(),
+            http_get=fake_get,
+            oc_api=api,
+            app_mgr=AppIntegrationManager(
+                config_dir=root,
+                config_path=root / "opencode.json",
+                supervisor_token="",
+                http_get=fake_get,
+            ),
+        )
         sent: list[dict] = []
 
         async def send_json(payload: dict) -> None:
@@ -359,19 +553,48 @@ class SettingsWebSocketCommandTests(unittest.IsolatedAsyncioTestCase):
         async def broadcast(_payload: dict) -> None:
             return None
 
-        await server._dispatch_ws_command(None, None, broadcast, send_json, {"type": "settings_update", "scope": "agy", "patch": {"allowNonWorkspaceAccess": True}}, mgr)
+        await server._dispatch_ws_command(
+            None,
+            None,
+            broadcast,
+            send_json,
+            {"type": "settings_update", "scope": "opencode", "patch": {"snapshots": False}},
+            mgr,
+        )
         self.assertEqual([m["type"] for m in sent], ["settings_result", "settings_state"])
         self.assertTrue(sent[0]["ok"])
-        self.assertTrue(sent[1]["settings"]["agy"]["allowNonWorkspaceAccess"])
+        self.assertFalse(sent[1]["settings"]["opencode"]["snapshots"])
 
         sent.clear()
-        await server._dispatch_ws_command(None, None, broadcast, send_json, {"type": "settings_update", "scope": "addon", "patch": {"enable_ha_mcp": False}}, mgr)
+        await server._dispatch_ws_command(
+            None, None, broadcast, send_json,
+            {"type": "settings_update", "scope": "addon", "patch": {"ha_mcp": False}},
+            mgr,
+        )
         self.assertFalse(sent[0]["ok"])
         self.assertIn("Home Assistant", sent[0]["message"])
 
         sent.clear()
+        await server._dispatch_ws_command(
+            None, None, broadcast, send_json,
+            {"type": "settings_update", "scope": "model_restrictions", "patch": {"u-alice": ["stub/text#high"]}},
+            mgr,
+        )
+        self.assertTrue(sent[0]["ok"], sent[0])
+        self.assertEqual(sent[1]["settings"]["model_restrictions"]["u-alice"]["entries"], ["stub/text#high"])
+
+        sent.clear()
         await server._dispatch_ws_command(None, None, broadcast, send_json, {"type": "settings_get"}, mgr)
         self.assertEqual([m["type"] for m in sent], ["settings_state"])
+
+        sent.clear()
+        await server._dispatch_ws_command(
+            None, None, broadcast, send_json,
+            {"type": "settings_update", "scope": "agy", "patch": {"model": "x"}},
+            mgr,
+        )
+        self.assertFalse(sent[0]["ok"])
+        self.assertIn("Unknown settings scope", sent[0]["message"])
 
 
 if __name__ == "__main__":

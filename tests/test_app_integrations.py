@@ -15,10 +15,13 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer
 
 ROOT = Path(__file__).resolve().parents[1]
-APP_DIR = ROOT / "antigravity-mobile" / "app"
-HA_API_BIN = ROOT / "antigravity-mobile" / "rootfs" / "usr" / "local" / "bin" / "ha-api"
+APP_DIR = ROOT / "opencode-mobile" / "app"
+HA_API_BIN = ROOT / "opencode-mobile" / "rootfs" / "usr" / "local" / "bin" / "ha-api"
 if str(APP_DIR) not in sys.path:
     sys.path.insert(0, str(APP_DIR))
+_FALLBACK = Path("/tmp/opencode/bridge")
+if _FALLBACK.is_dir() and str(_FALLBACK) not in sys.path:
+    sys.path.append(str(_FALLBACK))
 
 from app_integrations import AppIntegrationManager  # noqa: E402
 from settings_manager import SettingsError, SettingsManager  # noqa: E402
@@ -42,8 +45,9 @@ class AppIntegrationTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.home = Path(self.tmp.name) / "home"
-        self.cfg_dir = self.home / ".gemini" / "config"
+        self.cfg_dir = self.home / ".config" / "opencode"
         self.cfg_dir.mkdir(parents=True)
+        self.cfg_path = self.cfg_dir / "opencode.json"
         self.options = Path(self.tmp.name) / "options.json"
         self.options.write_text(json.dumps({"allowed_apps": []}), encoding="utf-8")
 
@@ -61,8 +65,8 @@ class AppIntegrationTests(unittest.IsolatedAsyncioTestCase):
     ) -> SettingsManager:
         addons_list = addons if addons is not None else [
             {
-                "slug": "d65d2401_antigravity_mobile",
-                "name": "Antigravity Mobile",
+                "slug": "d65d2401_opencode_mobile",
+                "name": "OpenCode Mobile",
                 "state": "started",
                 "version": "1.6.0-beta.5",
             },
@@ -120,15 +124,16 @@ class AppIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
         app_mgr = AppIntegrationManager(
             config_dir=self.cfg_dir,
+            config_path=self.cfg_path,
             supervisor_token=token,
             http_get=http_get,
             mcp_probe=mcp_probe,
         )
         return SettingsManager(
-            home=self.home,
             options_path=self.options,
+            config_path=self.cfg_path,
+            model_restrictions_path=Path(self.tmp.name) / "model_restrictions.json",
             supervisor_token=token,
-            runner=FakeRunner(),
             http_post=FakePoster(),
             app_mgr=app_mgr,
         )
@@ -143,14 +148,13 @@ class AppIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(apps[1]["mcp"])
 
     async def test_toggle_esphome_on_and_off_wires_and_removes_mcp(self) -> None:
-        mcp_path = self.cfg_dir / "mcp_config.json"
+        mcp_path = self.cfg_path
         mcp_path.write_text(
             json.dumps(
                 {
-                    "mcpServers": {
-                        "home-assistant": {
-                            "disabled": False,
-                            "serverUrl": "http://supervisor/core/api/mcp",
+                    "mcp": {
+                        "servers": {
+                            "home-assistant": {"type": "remote", "url": "http://supervisor/core/api/mcp"}
                         }
                     }
                 }
@@ -161,15 +165,15 @@ class AppIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
         msg_on = await mgr.run_action("app_toggle", {"slug": "5c53de3b_esphome", "enabled": True})
         self.assertIn("Enabled 5c53de3b_esphome", msg_on)
-        self.assertIn("Restart agy", msg_on)
+        self.assertIn("Restart OpenCode", msg_on)
         self.assertEqual(mgr.allowed_apps(), ["5c53de3b_esphome"])
 
         saved_mcp = json.loads(mcp_path.read_text(encoding="utf-8"))
         self.assertEqual(
-            saved_mcp["mcpServers"]["esphome"],
-            {"disabled": False, "serverUrl": "http://5c53de3b-esphome:6052/api/mcp"},
+            saved_mcp["mcp"]["servers"]["esphome"],
+            {"type": "remote", "url": "http://5c53de3b-esphome:6052/api/mcp"},
         )
-        self.assertIn("home-assistant", saved_mcp["mcpServers"])
+        self.assertIn("home-assistant", saved_mcp["mcp"]["servers"])
         self.assertEqual(stat.S_IMODE(mcp_path.stat().st_mode), 0o600)
 
         apps = await mgr.apps()
@@ -178,36 +182,38 @@ class AppIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
         msg_off = await mgr.run_action("app_toggle", {"slug": "5c53de3b_esphome", "enabled": False})
         self.assertIn("Disabled 5c53de3b_esphome", msg_off)
-        self.assertIn("Restart agy", msg_off)
+        self.assertIn("Restart OpenCode", msg_off)
         self.assertEqual(mgr.allowed_apps(), [])
 
         saved_after = json.loads(mcp_path.read_text(encoding="utf-8"))
-        self.assertNotIn("esphome", saved_after["mcpServers"])
-        self.assertIn("home-assistant", saved_after["mcpServers"])
+        self.assertNotIn("esphome", saved_after["mcp"]["servers"])
+        self.assertIn("home-assistant", saved_after["mcp"]["servers"])
 
     async def test_esphome_auth_required_and_external_url_preserved(self) -> None:
-        mcp_path = self.cfg_dir / "mcp_config.json"
-        external_entry = {"disabled": False, "serverUrl": "https://esphome.example.com/api/mcp"}
-        mcp_path.write_text(json.dumps({"mcpServers": {"esphome": external_entry}}), encoding="utf-8")
+        mcp_path = self.cfg_path
+        external_entry = {"type": "remote", "url": "https://esphome.example.com/api/mcp"}
+        mcp_path.write_text(json.dumps({"mcp": {"servers": {"esphome": external_entry}}}), encoding="utf-8")
 
         mgr = self._make_mgr(probe_codes={"http://5c53de3b-esphome:6052/api/mcp": 401})
         msg = await mgr.run_action("app_toggle", {"slug": "5c53de3b_esphome", "enabled": True})
         self.assertIn("auth required", msg)
-        self.assertNotIn("Restart agy", msg)
+        self.assertNotIn("Restart OpenCode", msg)
 
         # Turning off does not clobber an external user-managed ESPHome server URL
         await mgr.run_action("app_toggle", {"slug": "5c53de3b_esphome", "enabled": False})
         saved = json.loads(mcp_path.read_text(encoding="utf-8"))
-        self.assertEqual(saved["mcpServers"]["esphome"], external_entry)
+        self.assertEqual(saved["mcp"]["servers"]["esphome"], external_entry)
 
     async def test_sync_all_allowed_removes_stale_internal_mcp_entry(self) -> None:
-        mcp_path = self.cfg_dir / "mcp_config.json"
+        mcp_path = self.cfg_path
         mcp_path.write_text(
             json.dumps(
                 {
-                    "mcpServers": {
-                        "esphome": {"disabled": False, "serverUrl": "http://5c53de3b-esphome:6052/api/mcp"},
-                        "home-assistant": {"disabled": False, "serverUrl": "http://supervisor/core/api/mcp"},
+                    "mcp": {
+                        "servers": {
+                            "esphome": {"type": "remote", "url": "http://5c53de3b-esphome:6052/api/mcp"},
+                            "home-assistant": {"type": "remote", "url": "http://supervisor/core/api/mcp"},
+                        }
                     }
                 }
             ),
@@ -216,12 +222,12 @@ class AppIntegrationTests(unittest.IsolatedAsyncioTestCase):
         mgr = self._make_mgr()
         await mgr.app_mgr.sync_all_allowed([])
         saved = json.loads(mcp_path.read_text(encoding="utf-8"))
-        self.assertNotIn("esphome", saved["mcpServers"])
-        self.assertIn("home-assistant", saved["mcpServers"])
+        self.assertNotIn("esphome", saved["mcp"]["servers"])
+        self.assertIn("home-assistant", saved["mcp"]["servers"])
 
     async def test_rejects_invalid_and_self_slugs(self) -> None:
         mgr = self._make_mgr()
-        for bad in ("self", "antigravity_mobile", "d65d2401_antigravity_mobile", "../etc", "bad slug"):
+        for bad in ("self", "opencode_mobile", "d65d2401_opencode_mobile", "../etc", "bad slug"):
             with self.subTest(slug=bad):
                 with self.assertRaises(SettingsError):
                     await mgr.run_action("app_toggle", {"slug": bad, "enabled": True})
@@ -255,13 +261,13 @@ class AppIntegrationTests(unittest.IsolatedAsyncioTestCase):
         mgr = self._make_mgr(addons=addons, info_by_slug=info_map, probe_codes=probes)
         msg_on = await mgr.run_action("app_toggle", {"slug": "abcd1234_smart_app", "enabled": True})
         self.assertIn("Wired abcd1234_smart_app MCP", msg_on)
-        self.assertIn("Restart agy", msg_on)
+        self.assertIn("Restart OpenCode", msg_on)
 
-        mcp_path = self.cfg_dir / "mcp_config.json"
+        mcp_path = self.cfg_path
         saved = json.loads(mcp_path.read_text(encoding="utf-8"))
         self.assertEqual(
-            saved["mcpServers"]["abcd1234_smart_app"],
-            {"disabled": False, "serverUrl": "http://abcd1234-smart-app:8125/mcp"},
+            saved["mcp"]["servers"]["abcd1234_smart_app"],
+            {"type": "remote", "url": "http://abcd1234-smart-app:8125/mcp"},
         )
 
         apps = await mgr.apps()
@@ -271,7 +277,7 @@ class AppIntegrationTests(unittest.IsolatedAsyncioTestCase):
         msg_off = await mgr.run_action("app_toggle", {"slug": "abcd1234_smart_app", "enabled": False})
         self.assertIn("Removed abcd1234_smart_app MCP server", msg_off)
         saved_after = json.loads(mcp_path.read_text(encoding="utf-8"))
-        self.assertNotIn("abcd1234_smart_app", saved_after["mcpServers"])
+        self.assertNotIn("abcd1234_smart_app", saved_after["mcp"]["servers"])
 
     async def test_ha_mcp_discovers_secret_path_from_logs_and_masks_secret(self) -> None:
         secret_tok = "private_zctpwlX7ZkIAr7oqdfLPxw"
@@ -303,13 +309,13 @@ class AppIntegrationTests(unittest.IsolatedAsyncioTestCase):
         msg_on = await mgr.run_action("app_toggle", {"slug": "ab12cd34_ha_mcp", "enabled": True})
         self.assertIn("Wired ha-mcp MCP", msg_on)
         self.assertNotIn(secret_tok, msg_on)
-        self.assertIn("Restart agy", msg_on)
+        self.assertIn("Restart OpenCode", msg_on)
 
-        mcp_path = self.cfg_dir / "mcp_config.json"
+        mcp_path = self.cfg_path
         saved = json.loads(mcp_path.read_text(encoding="utf-8"))
         self.assertEqual(
-            saved["mcpServers"]["ha-mcp"],
-            {"disabled": False, "serverUrl": f"http://ab12cd34-ha-mcp:9583/{secret_tok}"},
+            saved["mcp"]["servers"]["ha-mcp"],
+            {"type": "remote", "url": f"http://ab12cd34-ha-mcp:9583/{secret_tok}"},
         )
 
         apps = await mgr.apps()
@@ -318,7 +324,7 @@ class AppIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
         await mgr.app_mgr.sync_all_allowed([])
         saved_after = json.loads(mcp_path.read_text(encoding="utf-8"))
-        self.assertNotIn("ha-mcp", saved_after["mcpServers"])
+        self.assertNotIn("ha-mcp", saved_after["mcp"]["servers"])
 
     async def test_default_mcp_probe_rejects_spa_html_and_accepts_jsonrpc(self) -> None:
         async def handle_html(_req: web.Request) -> web.Response:
@@ -382,25 +388,27 @@ class AppIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(tail_secret, logs)
 
         # 3. sync_all_allowed preserves manually configured internal MCP entries
-        mcp_path = self.cfg_dir / "mcp_config.json"
+        mcp_path = self.cfg_path
         # First sync creates managed_app_mcp.json
         await mgr.sync_all_allowed([])
         custom_with_headers = {
-            "disabled": False,
-            "serverUrl": "http://custom-app:7000/api/mcp",
+            "type": "remote",
+            "url": "http://custom-app:7000/api/mcp",
             "headers": {"Authorization": "Bearer secret"},
         }
         manual_plain = {
-            "disabled": False,
-            "serverUrl": "http://manual-addon:6052/api/mcp",
+            "type": "remote",
+            "url": "http://manual-addon:6052/api/mcp",
         }
         mcp_path.write_text(
             json.dumps(
                 {
-                    "mcpServers": {
-                        "custom-hdr": custom_with_headers,
-                        "manual-plain": manual_plain,
-                        "home-assistant": {"disabled": False, "serverUrl": "http://supervisor/core/api/mcp"},
+                    "mcp": {
+                        "servers": {
+                            "custom-hdr": custom_with_headers,
+                            "manual-plain": manual_plain,
+                            "home-assistant": {"type": "remote", "url": "http://supervisor/core/api/mcp"},
+                        }
                     }
                 }
             ),
@@ -408,8 +416,8 @@ class AppIntegrationTests(unittest.IsolatedAsyncioTestCase):
         )
         await mgr.sync_all_allowed([])
         saved = json.loads(mcp_path.read_text(encoding="utf-8"))
-        self.assertEqual(saved["mcpServers"]["custom-hdr"], custom_with_headers)
-        self.assertEqual(saved["mcpServers"]["manual-plain"], manual_plain)
+        self.assertEqual(saved["mcp"]["servers"]["custom-hdr"], custom_with_headers)
+        self.assertEqual(saved["mcp"]["servers"]["manual-plain"], manual_plain)
 
 
 class HaApiAppGatingTests(unittest.IsolatedAsyncioTestCase):
