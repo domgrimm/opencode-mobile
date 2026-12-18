@@ -159,6 +159,24 @@ def save_model_restrictions(
     _write_json_atomic(_restrictions_path(path), records)
 
 
+def _validate_permission_rules(value: Any) -> list[dict[str, str]]:
+    if not isinstance(value, list):
+        raise SettingsError("permissions must be a list of rules")
+    rules: list[dict[str, str]] = []
+    for rule in value:
+        if not isinstance(rule, dict):
+            raise SettingsError("each permission rule must be an object")
+        action = str(rule.get("action") or "").strip()
+        resource = str(rule.get("resource") or "").strip()
+        effect = str(rule.get("effect") or "").strip()
+        if not action or not resource or len(action) > 64 or len(resource) > 500:
+            raise SettingsError("permission rules need an action and a resource")
+        if effect not in ("allow", "ask", "deny"):
+            raise SettingsError("permission effect must be allow, ask or deny")
+        rules.append({"action": action, "resource": resource, "effect": effect})
+    return rules
+
+
 def _validate_model_entries(value: Any, field: str = "entries") -> list[str]:
     if not isinstance(value, list) or len(value) > MAX_LIST_ITEMS:
         raise SettingsError(f"{field} must be a list")
@@ -182,7 +200,7 @@ OcApi = Callable[[str, str, dict[str, Any] | None], Awaitable[tuple[int, Any]]]
 
 
 class SettingsManager:
-    OPENCODE_EDITABLE_KEYS = ("model", "share", "snapshots", "compaction", "tool_output")
+    OPENCODE_EDITABLE_KEYS = ("model", "share", "snapshots", "compaction", "tool_output", "permissions")
 
     def __init__(
         self,
@@ -271,6 +289,7 @@ class SettingsManager:
         tool_output = cfg.get("tool_output") if isinstance(cfg.get("tool_output"), dict) else {}
         return {
             "model": model_str,
+            "permissions": oc_config.strip_baseline(cfg.get("permissions") or []),
             "share": str(cfg.get("share") or "manual"),
             "snapshots": bool(cfg.get("snapshots", True)),
             "compaction": {k: v for k, v in compaction.items() if k in ("auto", "background", "keep", "buffer") and k not in addon_keys},
@@ -297,6 +316,8 @@ class SettingsManager:
                     cfg["model"] = value.strip()
                 else:
                     raise SettingsError("model must be a provider/model or provider/model#variant entry")
+            elif key == "permissions":
+                cfg["permissions"] = oc_config.user_permissions(_validate_permission_rules(value))
             elif key == "share":
                 if value not in ("manual", "auto", "disabled"):
                     raise SettingsError("share must be manual, auto or disabled")

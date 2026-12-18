@@ -61,6 +61,15 @@ class OcConfigTests(unittest.TestCase):
         self.assertEqual(cfg["agents"]["custom"], {"description": "keep me"})
         self.assertEqual(cfg["default_agent"], "ha-safe")
 
+    def test_user_permission_rules_round_trip(self) -> None:
+        rule = {"action": "shell", "resource": "ha core check *", "effect": "allow"}
+        full = oc_config.user_permissions([rule])
+        self.assertEqual(full[: len(oc_config.BASELINE_PERMISSIONS)], oc_config.BASELINE_PERMISSIONS)
+        # Re-merging is stable: the baseline is never duplicated.
+        self.assertEqual(oc_config.user_permissions(full), full)
+        self.assertEqual(oc_config.strip_baseline(full), [rule])
+        self.assertEqual(oc_config.strip_baseline(oc_config.BASELINE_PERMISSIONS), [])
+
     def test_guardrails_survive_hostile_user_config(self) -> None:
         hostile = {
             "permissions": [{"action": "edit", "resource": "*", "effect": "allow"}],
@@ -87,7 +96,7 @@ class OcConfigTests(unittest.TestCase):
         cfg = oc_config.merge_addon_keys(hostile, {"execution_mode": "default", "allow_full_auto": True})
 
         self.assertEqual(hostile, before, "merge_addon_keys must not mutate its input")
-        self.assertEqual(cfg["permissions"][:2], oc_config.BASELINE_PERMISSIONS)
+        self.assertEqual(cfg["permissions"], oc_config.BASELINE_PERMISSIONS + hostile["permissions"])
         self.assertIn({"action": "edit", "resource": "*", "effect": "allow"}, cfg["permissions"][2:])
         self.assertEqual(cfg["permissions"][0]["effect"], "ask")
         self.assertEqual(cfg["policies"][:2], oc_config.BASELINE_POLICIES)

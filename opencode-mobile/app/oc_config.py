@@ -42,6 +42,8 @@ HA_MCP_SERVER: dict[str, Any] = {
 BASELINE_PERMISSIONS: list[dict[str, str]] = [
     {"action": "shell", "resource": "*", "effect": "ask"},
     {"action": "edit", "resource": "*", "effect": "ask"},
+    {"action": "ha_api", "resource": "*", "effect": "ask"},
+    {"action": "ha_supervisor", "resource": "*", "effect": "ask"},
 ]
 
 # Hard guardrails: "Always allow" cannot override policies.
@@ -233,6 +235,17 @@ def _merge_rules(baseline: list[dict[str, str]], existing: Any) -> list[dict[str
             merged.append(copy.deepcopy(rule))
             seen.add(key)
     return merged
+
+
+def user_permissions(rules: Any = None) -> list[dict[str, Any]]:
+    """The full permission list for the add-on's own rules plus the user's allow rules."""
+    return _merge_rules(BASELINE_PERMISSIONS, rules)
+
+
+def strip_baseline(rules: Any) -> list[dict[str, Any]]:
+    """Return only the rules the user added, without the add-on baseline."""
+    baseline = {json.dumps(rule, sort_keys=True) for rule in BASELINE_PERMISSIONS}
+    return [rule for rule in rules if json.dumps(rule, sort_keys=True) not in baseline]
 
 
 def merge_addon_keys(cfg: dict[str, Any], options: dict[str, Any]) -> dict[str, Any]:

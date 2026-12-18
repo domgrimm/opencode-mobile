@@ -1242,14 +1242,14 @@ async def _dispatch_ws_command(
         elif cmd == "load_older_history":
             before_offset = int(data.get("beforeOffset") or 0)
             if per_user:
-                page = client.get_older_history(
+                page = await client.get_older_history(
                     before_offset,
                     session_id=cur_sid,
                     user_id=uid_scope,
                     is_admin=is_admin,
                 )
             else:
-                page = client.get_older_history(before_offset)
+                page = await client.get_older_history(before_offset)
             await send_json({"type": "older_history", **page})
         elif cmd == "run_local_command":
             sub = str(data.get("command") or "").strip().lower()
@@ -1436,6 +1436,47 @@ async def _dispatch_ws_command(
                     config_id=str(data.get("configId") or ""),
                     value=str(data.get("value") or ""),
                 )
+        elif cmd == "respond_form":
+            form_id = str(data.get("formId") or "").strip()
+            if not form_id:
+                await send_json({"type": "error", "error": "Missing formId"})
+                return
+            ok = await client.respond_form(
+                form_id,
+                data.get("answer") or {},
+                session_id=str(data.get("sessionId") or "").strip() or cur_sid,
+                user_id=uid_scope,
+                is_admin=is_admin,
+            )
+            if not ok:
+                await send_json({"type": "error", "error": "Question already answered or expired"})
+        elif cmd == "session_diff":
+            target_sid = str(data.get("sessionId") or "").strip() or cur_sid
+            if target_sid:
+                client.require_session_access(target_sid, user_id=uid_scope, is_admin=is_admin)
+            files = await client.get_session_diff(
+                target_sid,
+                data.get("messageId"),
+                user_id=uid_scope,
+                is_admin=is_admin,
+            )
+            await send_json({"type": "session_diff_result", "messageId": data.get("messageId"), "files": files})
+        elif cmd == "revert_turn":
+            target_sid = str(data.get("sessionId") or "").strip() or cur_sid
+            message_id = str(data.get("messageId") or "").strip()
+            if not target_sid or not message_id:
+                await send_json({"type": "error", "error": "Missing sessionId or messageId"})
+                return
+            # The UI confirms before sending, so stage and commit in one step.
+            await client.stage_revert(
+                target_sid,
+                message_id,
+                user_id=uid_scope,
+                is_admin=is_admin,
+            )
+            await send_json({"type": "revert_staged", "messageId": message_id})
+            await client.commit_revert(target_sid, user_id=uid_scope, is_admin=is_admin)
+            await send_json({"type": "revert_committed", "messageId": message_id})
         elif cmd == "restart_acp":
             await client.restart()
             if per_user:
