@@ -71,6 +71,17 @@ The report runs in `working_directory` (default `/homeassistant`). Failures are 
 
 ---
 
+## Scheduled Prompts
+
+Administrators can create recurring prompts in **Settings → Scheduled prompts**. Each scheduled prompt is stored in OpenCode's own automations scheduler and runs a prompt action on either:
+
+- a 5-field cron schedule (for example `0 9 * * *` for daily at 09:00), or
+- an interval such as every 1 hour, N minutes, or N days.
+
+Creating a scheduled prompt links it to a new chat session; each run's result appears in that chat session. The list shows the schedule, prompt, status, run count, and last outcome, with Pause/Resume, Edit, and Delete controls. Scheduled prompts and their controls are admin-only. OpenCode's automations API is experimental and may change between OpenCode versions.
+
+---
+
 ## Home Assistant Automations (Webhook Events)
 
 Set `event_token` in the add-on configuration to enable `POST /api/ha-event`. While it is empty the endpoint returns `404`. The endpoint is reachable only inside Home Assistant's network (the add-on port is not exposed to the host/LAN): Home Assistant Core calls the add-on's own hostname or internal IP.

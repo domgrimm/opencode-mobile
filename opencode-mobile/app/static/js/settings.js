@@ -187,6 +187,9 @@
       const changedPage = state.settings.page !== page;
       state.settings.page = page;
       sendWS({ type: "settings_get" });
+      if (page === "index" && state.isAdmin !== false) {
+        sendWS({ type: "automations_list" });
+      }
       if ((page === "account" || page === "index") && !state.settings.usage && !state.settings.usageLoading) {
         requestSettingsUsage();
       }
@@ -639,6 +642,203 @@
       return lowest === null ? "" : `${Math.round(lowest * 100)}% left`;
     }
 
+    function formatAutomationTrigger(trigger) {
+      const t = trigger && typeof trigger === "object" ? trigger : {};
+      if (t.type === "cron") return `Cron ${t.cron || ""}`.trim();
+      if (t.type === "every") return `Every ${t.every || ""}`.trim();
+      return String(t.type || "Schedule");
+    }
+
+    function clearAutomationDrafts() {
+      [
+        "automation-name",
+        "automation-prompt",
+        "automation-trigger-type",
+        "automation-cron",
+        "automation-every-n",
+        "automation-every-unit",
+      ].forEach((key) => delete settingsDrafts[key]);
+    }
+
+    function renderAutomations() {
+      const items = Array.isArray(state.settings.automations) ? state.settings.automations : [];
+      const editingId = state.settings.automationEditId || "";
+      const readDraft = (key, fallback = "") =>
+        String(settingsDrafts[key] !== undefined ? settingsDrafts[key] : fallback).trim();
+
+      const startEdit = (item) => {
+        const trigger = item.trigger && typeof item.trigger === "object" ? item.trigger : {};
+        const type = trigger.type === "every" ? "every" : "cron";
+        clearAutomationDrafts();
+        settingsDrafts["automation-name"] = item.name || "";
+        settingsDrafts["automation-prompt"] = item.prompt || "";
+        settingsDrafts["automation-trigger-type"] = type;
+        if (type === "cron") {
+          settingsDrafts["automation-cron"] = trigger.cron || "";
+        } else {
+          const match = /^\s*(\d+)\s+(minute|minutes|hour|hours|day|days)\s*$/i.exec(String(trigger.every || ""));
+          settingsDrafts["automation-every-n"] = match ? match[1] : "1";
+          settingsDrafts["automation-every-unit"] = match ? match[2].toLowerCase() : "hours";
+        }
+        state.settings.automationEditId = item.id || "";
+        renderSettings();
+      };
+
+      const cancelEdit = () => {
+        clearAutomationDrafts();
+        state.settings.automationEditId = null;
+        renderSettings();
+      };
+
+      const rows = items.map((item) => {
+        const parts = [item.status || "active"];
+        if (typeof item.runCount === "number") parts.push(`${item.runCount} run${item.runCount === 1 ? "" : "s"}`);
+        if (item.lastOutcome) parts.push(`last: ${item.lastOutcome}`);
+        const paused = item.status === "paused";
+        return h(
+          "div",
+          { class: "set-row" },
+          labelBlock(
+            item.name || "Scheduled prompt",
+            formatAutomationTrigger(item.trigger),
+            [item.prompt || "", parts.join(" · ")].filter(Boolean).join(" — ")
+          ),
+          btn(
+            paused ? "Resume" : "Pause",
+            () => sendWS({ type: paused ? "automation_resume" : "automation_pause", id: item.id }),
+            { cls: "compact" }
+          ),
+          btn("Edit", () => startEdit(item), { cls: "compact" }),
+          confirmBtn(
+            "automation-delete:" + item.id,
+            "Delete",
+            () => sendWS({ type: "automation_delete", id: item.id }),
+            { cls: "danger compact" }
+          )
+        );
+      });
+      if (!rows.length) {
+        rows.push(h("div", { class: "set-row set-empty", text: "No scheduled prompts yet." }));
+      }
+
+      const triggerType = settingsDrafts["automation-trigger-type"] === "every" ? "every" : "cron";
+      const triggerTypeSelect = h(
+        "select",
+        {
+          class: "set-select",
+          id: "set-automation-trigger-type",
+          "aria-label": "Schedule type",
+          onchange: (e) => {
+            settingsDrafts["automation-trigger-type"] = e.target.value;
+            renderSettings();
+          },
+        },
+        [
+          ["cron", "Cron expression"],
+          ["every", "Every interval"],
+        ].map(([value, label]) => h("option", { value, selected: triggerType === value, text: label }))
+      );
+
+      const scheduleField =
+        triggerType === "every"
+          ? h(
+              "div",
+              { class: "set-inline" },
+              draftInput("automation-every-n", { type: "number", placeholder: "1" }),
+              h(
+                "select",
+                {
+                  class: "set-select",
+                  id: "set-automation-every-unit",
+                  "aria-label": "Interval unit",
+                  onchange: (e) => {
+                    settingsDrafts["automation-every-unit"] = e.target.value;
+                  },
+                },
+                ["minutes", "hours", "days"].map((unit) =>
+                  h("option", {
+                    value: unit,
+                    selected: (settingsDrafts["automation-every-unit"] || "hours") === unit,
+                    text: unit,
+                  })
+                )
+              )
+            )
+          : draftInput("automation-cron", { placeholder: "0 9 * * *" });
+
+      const submitAutomation = () => {
+        const name = readDraft("automation-name");
+        const prompt = readDraft("automation-prompt");
+        const fail = (text) => {
+          state.settings.notice = { ok: false, text };
+          renderSettings();
+        };
+        if (!name || !prompt) {
+          fail("Enter a name and a prompt for the scheduled prompt.");
+          return;
+        }
+        let trigger;
+        if (triggerType === "cron") {
+          const cron = readDraft("automation-cron").replace(/\s+/g, " ");
+          if (cron.split(" ").filter(Boolean).length !== 5) {
+            fail("Enter a 5-field cron expression, e.g. 0 9 * * *.");
+            return;
+          }
+          trigger = { type: "cron", cron };
+        } else {
+          const n = Number(readDraft("automation-every-n", "1"));
+          const unit = settingsDrafts["automation-every-unit"] || "hours";
+          if (!Number.isInteger(n) || n < 1 || !["minutes", "hours", "days"].includes(unit)) {
+            fail("Enter a positive interval.");
+            return;
+          }
+          const singular = { minutes: "minute", hours: "hour", days: "day" };
+          trigger = { type: "every", every: `${n} ${n === 1 ? singular[unit] : unit}` };
+        }
+        const editingId = state.settings.automationEditId;
+        if (editingId) {
+          sendWS({ type: "automation_update", id: editingId, name, trigger, prompt });
+        } else {
+          sendWS({ type: "automation_create", name, trigger, prompt });
+        }
+        state.settings.automationEditId = null;
+        state.settings.notice = null;
+        clearAutomationDrafts();
+        renderSettings();
+      };
+
+      return [
+        setHeader("Scheduled prompts", "OpenCode automations"),
+        setGroup(rows),
+        setNote("Admin-only. Each scheduled prompt runs in its linked OpenCode chat session, and the result appears there."),
+        h(
+          "div",
+          { class: "set-form" },
+          fieldLabel("automation-name", "Name"),
+          draftInput("automation-name", { placeholder: "Morning summary" }),
+          fieldLabel("automation-trigger-type", "Schedule"),
+          triggerTypeSelect,
+          triggerType === "every"
+            ? fieldLabel("automation-every-n", "Interval")
+            : fieldLabel("automation-cron", "Cron expression (5 fields)"),
+          scheduleField,
+          fieldLabel("automation-prompt", "Prompt"),
+          draftInput("automation-prompt", { multiline: true, placeholder: "Summarize today's Home Assistant alerts." }),
+          h(
+            "div",
+            { class: "set-actions" },
+            btn(editingId ? "Save changes" : "Add scheduled prompt", submitAutomation, { cls: "primary" }),
+            editingId ? btn("Cancel", cancelEdit) : null
+          )
+        ),
+        h(
+          "div",
+          { class: "set-actions" },
+          btn("Refresh scheduled prompts", () => sendWS({ type: "automations_list" }))
+        ),
+      ];
+    }
+
     function renderSettingsIndex() {
       const d = sData();
       const opencode = d.opencode || {};
@@ -747,6 +947,7 @@
         ),
 
         ...(readOnlyNonAdmin ? [] : renderModelRestrictions()),
+        ...(readOnlyNonAdmin ? [] : renderAutomations()),
 
         setHeader("Account & system"),
         setGroup(

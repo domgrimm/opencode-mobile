@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Awaitable, Callable
+from urllib.parse import quote
 
 import aiohttp
 
@@ -2049,6 +2050,44 @@ class OCClient:
             raise PermissionError("No model is available for your account")
         await self._apply_model_ref(sid, target)
         await self._emit_session_config(sid, "config_update")
+
+    # ------------------------------------------------------------------
+    # Scheduled prompts (experimental automations API)
+    # ------------------------------------------------------------------
+
+    async def list_automations(self) -> list[dict[str, Any]]:
+        items = await self._get_list("/api/experimental/automation")
+        return [item for item in items if isinstance(item, dict)]
+
+    @staticmethod
+    def _automation_path(automation_id: str, suffix: str = "") -> str:
+        aid = str(automation_id or "").strip()
+        if not aid:
+            raise ValueError("Missing automation ID")
+        return f"/api/experimental/automation/{quote(aid, safe='')}{suffix}"
+
+    async def _automation_from(self, method: str, path: str, json_body: Any = None) -> dict[str, Any]:
+        body = await self._api(method, path, json_body=json_body, timeout=30.0)
+        if isinstance(body, dict) and "data" in body:
+            body = body.get("data")
+        if not isinstance(body, dict):
+            raise RuntimeError("OpenCode did not return the automation")
+        return body
+
+    async def create_automation(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return await self._automation_from("POST", "/api/experimental/automation", payload)
+
+    async def update_automation(self, automation_id: str, patch: dict[str, Any]) -> dict[str, Any]:
+        return await self._automation_from("PATCH", self._automation_path(automation_id), patch)
+
+    async def delete_automation(self, automation_id: str) -> None:
+        await self._api("DELETE", self._automation_path(automation_id))
+
+    async def pause_automation(self, automation_id: str) -> dict[str, Any]:
+        return await self._automation_from("POST", self._automation_path(automation_id, "/pause"))
+
+    async def resume_automation(self, automation_id: str) -> dict[str, Any]:
+        return await self._automation_from("POST", self._automation_path(automation_id, "/resume"))
 
     # ------------------------------------------------------------------
     # Session operations

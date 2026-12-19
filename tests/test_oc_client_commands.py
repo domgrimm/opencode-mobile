@@ -560,6 +560,63 @@ class OCCommandTests(unittest.IsolatedAsyncioTestCase):
             diff_call = transport.calls("GET", "/api/session/ses_files/diff")[-1]
             self.assertEqual(diff_call[2].get("from"), "msg_1")
 
+    async def test_automation_methods(self) -> None:
+        aut = {
+            "id": "aut_1",
+            "name": "Morning summary",
+            "projectID": "p",
+            "directory": "/tmp",
+            "sessionID": "ses_1",
+            "trigger": {"type": "cron", "cron": "0 9 * * *"},
+            "tz": "UTC",
+            "action": {"type": "prompt", "prompt": "Summarize", "to": {"session": "ses_1"}},
+            "status": "active",
+            "runCount": 2,
+            "time": {"created": 1, "updated": 2},
+            "nextDueAt": 1000,
+            "lastRunAt": 500,
+            "lastOutcome": "fired",
+        }
+        payload = {
+            "name": "Morning summary",
+            "trigger": {"type": "cron", "cron": "0 9 * * *"},
+            "action": {"type": "prompt", "prompt": "Summarize", "to": {"session": "ses_1"}},
+            "sessionID": "ses_1",
+        }
+        routes = base_routes()
+        routes[("GET", "/api/experimental/automation")] = {"data": [aut]}
+        routes[("POST", "/api/experimental/automation")] = lambda _p, body: {"data": {**aut, "name": body["name"]}}
+        routes[("PATCH", "/api/experimental/automation/aut_1")] = lambda _p, body: {"data": {**aut, **body}}
+        routes[("DELETE", "/api/experimental/automation/aut_1")] = (204, None)
+        routes[("POST", "/api/experimental/automation/aut_1/pause")] = {"data": {**aut, "status": "paused"}}
+        routes[("POST", "/api/experimental/automation/aut_1/resume")] = {"data": {**aut, "status": "active"}}
+        transport = FakeTransport(routes)
+        client = await self._start(transport)
+
+        listed = await client.list_automations()
+        self.assertEqual([a["id"] for a in listed], ["aut_1"])
+        created = await client.create_automation(payload)
+        self.assertEqual(created["id"], "aut_1")
+        self.assertEqual(transport.calls("POST", "/api/experimental/automation")[-1][3], payload)
+        updated = await client.update_automation("aut_1", {"name": "Renamed"})
+        self.assertEqual(updated["name"], "Renamed")
+        self.assertEqual(
+            transport.calls("PATCH", "/api/experimental/automation/aut_1")[-1][3],
+            {"name": "Renamed"},
+        )
+        paused = await client.pause_automation("aut_1")
+        self.assertEqual(paused["status"], "paused")
+        resumed = await client.resume_automation("aut_1")
+        self.assertEqual(resumed["status"], "active")
+        await client.delete_automation("aut_1")
+        self.assertEqual(len(transport.calls("DELETE", "/api/experimental/automation/aut_1")), 1)
+
+        transport.routes[("GET", "/api/experimental/automation")] = (500, {"message": "boom"})
+        with self.assertRaisesRegex(RuntimeError, "boom"):
+            await client.list_automations()
+        with self.assertRaises(ValueError):
+            await client.update_automation("", {"name": "x"})
+
 
 if __name__ == "__main__":
     unittest.main()

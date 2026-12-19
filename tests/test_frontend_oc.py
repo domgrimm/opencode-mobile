@@ -224,6 +224,42 @@ class SettingsRestrictionsTests(unittest.TestCase):
         self.assertIn("...(readOnlyNonAdmin ? [] : renderModelRestrictions())", settings)
 
 
+class ScheduledPromptsTests(unittest.TestCase):
+    def test_scheduled_prompts_section_commands_and_event(self) -> None:
+        settings = read(SETTINGS_JS)
+        app = read(APP_JS)
+        server = read(SERVER)
+        for needle in (
+            "function renderAutomations()",
+            'setHeader("Scheduled prompts", "OpenCode automations")',
+            "...(readOnlyNonAdmin ? [] : renderAutomations())",
+            'sendWS({ type: "automations_list" })',
+            '"automation_create"',
+            '"automation_update"',
+            '"automation_delete"',
+            '"automation_pause"',
+            '"automation_resume"',
+            '"Add scheduled prompt"',
+            '"Save changes"',
+            '"Pause"',
+            '"Resume"',
+            '"Edit"',
+            '"Cancel"',
+        ):
+            self.assertIn(needle, settings)
+        self.assertIn('case "automations_state":', app)
+        self.assertIn("state.settings.automations = Array.isArray(msg.automations) ? msg.automations : [];", app)
+        for command in (
+            "automations_list",
+            "automation_create",
+            "automation_update",
+            "automation_delete",
+            "automation_pause",
+            "automation_resume",
+        ):
+            self.assertIn(f'"{command}"', server)
+
+
 class DesktopUiTests(unittest.TestCase):
     def test_desktop_ui_button_opens_in_page_iframe(self) -> None:
         html = read(INDEX)

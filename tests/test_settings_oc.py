@@ -313,6 +313,86 @@ function baseState(page, data, extra = {}) {
   assert.strictEqual(autoToggle.attributes['aria-checked'], 'false');
 }
 
+// --- Admin-only scheduled prompts section ---
+{
+  const state = baseState('index', {});
+  state.settings.automations = [{
+    id: 'aut_1',
+    name: 'Morning summary',
+    trigger: { type: 'cron', cron: '0 9 * * *' },
+    prompt: 'Summarize alerts',
+    sessionID: 'ses_1',
+    status: 'active',
+    nextDueAt: null,
+    runCount: 2,
+    lastRunAt: null,
+    lastOutcome: 'fired',
+  }];
+  const { ctrl, sent, settingsBody } = makeController(state);
+  ctrl.openSettings('index');
+  ctrl.renderSettings();
+  assert(sent.some((m) => m.type === 'automations_list'), 'automations_list not requested');
+  let text = bodyText(settingsBody);
+  for (const needle of ['Scheduled prompts', 'Morning summary', 'Cron 0 9 * * *', 'Summarize alerts', '2 runs', 'fired']) {
+    assert(text.includes(needle), needle);
+  }
+  buttonByText(settingsBody, 'Pause').trigger('click');
+  assert.deepStrictEqual(sent[sent.length - 1], { type: 'automation_pause', id: 'aut_1' });
+
+  findAll(settingsBody, (el) => el.attributes && el.attributes.id === 'set-automation-name')[0].value = 'Weekly check';
+  findAll(settingsBody, (el) => el.attributes && el.attributes.id === 'set-automation-name')[0].trigger('input');
+  findAll(settingsBody, (el) => el.attributes && el.attributes.id === 'set-automation-cron')[0].value = '0 9 * * 1';
+  findAll(settingsBody, (el) => el.attributes && el.attributes.id === 'set-automation-cron')[0].trigger('input');
+  findAll(settingsBody, (el) => el.attributes && el.attributes.id === 'set-automation-prompt')[0].value = 'Weekly check prompt';
+  findAll(settingsBody, (el) => el.attributes && el.attributes.id === 'set-automation-prompt')[0].trigger('input');
+  buttonByText(settingsBody, 'Add scheduled prompt').trigger('click');
+  assert.deepStrictEqual(sent[sent.length - 1], {
+    type: 'automation_create',
+    name: 'Weekly check',
+    trigger: { type: 'cron', cron: '0 9 * * 1' },
+    prompt: 'Weekly check prompt',
+  });
+
+  const triggerType = findAll(settingsBody, (el) => el.attributes && el.attributes.id === 'set-automation-trigger-type')[0];
+  triggerType.value = 'every';
+  triggerType.trigger('change');
+  const everyN = findAll(settingsBody, (el) => el.attributes && el.attributes.id === 'set-automation-every-n')[0];
+  everyN.value = '2';
+  everyN.trigger('input');
+  const everyUnit = findAll(settingsBody, (el) => el.attributes && el.attributes.id === 'set-automation-every-unit')[0];
+  everyUnit.value = 'hours';
+  everyUnit.trigger('change');
+  findAll(settingsBody, (el) => el.attributes && el.attributes.id === 'set-automation-name')[0].value = 'Every two hours';
+  findAll(settingsBody, (el) => el.attributes && el.attributes.id === 'set-automation-name')[0].trigger('input');
+  findAll(settingsBody, (el) => el.attributes && el.attributes.id === 'set-automation-prompt')[0].value = 'Check status';
+  findAll(settingsBody, (el) => el.attributes && el.attributes.id === 'set-automation-prompt')[0].trigger('input');
+  buttonByText(settingsBody, 'Add scheduled prompt').trigger('click');
+  assert.deepStrictEqual(sent[sent.length - 1], {
+    type: 'automation_create',
+    name: 'Every two hours',
+    trigger: { type: 'every', every: '2 hours' },
+    prompt: 'Check status',
+  });
+
+  buttonByText(settingsBody, 'Edit').trigger('click');
+  assert(buttonByText(settingsBody, 'Save changes'), 'edit form missing');
+  const editPrompt = findAll(settingsBody, (el) => el.attributes && el.attributes.id === 'set-automation-prompt')[0];
+  editPrompt.value = 'Updated prompt';
+  editPrompt.trigger('input');
+  buttonByText(settingsBody, 'Save changes').trigger('click');
+  assert.strictEqual(sent[sent.length - 1].type, 'automation_update');
+  assert.strictEqual(sent[sent.length - 1].id, 'aut_1');
+  assert.strictEqual(sent[sent.length - 1].prompt, 'Updated prompt');
+  assert.deepStrictEqual(sent[sent.length - 1].trigger, { type: 'cron', cron: '0 9 * * *' });
+
+  const nonAdminState = baseState('index', {});
+  nonAdminState.isAdmin = false;
+  const nonAdmin = makeController(nonAdminState);
+  nonAdmin.ctrl.openSettings('index');
+  nonAdmin.ctrl.renderSettings();
+  assert(!bodyText(nonAdmin.settingsBody).includes('Scheduled prompts'), 'non-admin saw scheduled prompts');
+}
+
 console.log('ok');
 """
 

@@ -178,6 +178,8 @@
       confirmTimer: null,
       notice: null,
       addonChanged: false,
+      automations: [],
+      automationEditId: null,
     },
   };
 
@@ -832,6 +834,10 @@
         state.login.providersLoading = false;
         state.login.providersError = msg.error ? String(msg.error) : "";
         renderProvidersList();
+        break;
+      case "automations_state":
+        state.settings.automations = Array.isArray(msg.automations) ? msg.automations : [];
+        if (state.settings.page) renderSettings();
         break;
       case "sessions_list":
         state.sessions = msg.sessions || [];

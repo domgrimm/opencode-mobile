@@ -78,7 +78,61 @@ _ADMIN_ONLY_WS_COMMANDS = frozenset({
     "submit_login_code",
     "cancel_login",
     "providers_list",
+    "automations_list",
+    "automation_create",
+    "automation_update",
+    "automation_delete",
+    "automation_pause",
+    "automation_resume",
 })
+
+
+def _normalize_automation(item: dict[str, Any]) -> dict[str, Any]:
+    trigger = item.get("trigger") if isinstance(item.get("trigger"), dict) else {}
+    kind = str(trigger.get("type") or "")
+    norm_trigger: dict[str, Any] = {"type": kind}
+    if kind == "cron":
+        norm_trigger["cron"] = str(trigger.get("cron") or "")
+    elif kind == "every":
+        norm_trigger["every"] = str(trigger.get("every") or "")
+    action = item.get("action") if isinstance(item.get("action"), dict) else {}
+    target = action.get("to") if isinstance(action.get("to"), dict) else {}
+    return {
+        "id": str(item.get("id") or ""),
+        "name": str(item.get("name") or ""),
+        "trigger": norm_trigger,
+        "prompt": str(action.get("prompt") or "") if action.get("type") == "prompt" else "",
+        "sessionID": str(item.get("sessionID") or target.get("session") or ""),
+        "status": str(item.get("status") or ""),
+        "nextDueAt": item.get("nextDueAt"),
+        "runCount": int(item.get("runCount") or 0),
+        "lastRunAt": item.get("lastRunAt"),
+        "lastOutcome": item.get("lastOutcome") or "",
+    }
+
+
+def _automation_trigger(raw: Any) -> dict[str, str]:
+    if not isinstance(raw, dict):
+        raise ValueError("Trigger must be an object")
+    kind = str(raw.get("type") or "").strip()
+    if kind == "cron":
+        cron = str(raw.get("cron") or "").strip()
+        if not cron:
+            raise ValueError("Cron schedule is required")
+        return {"type": "cron", "cron": cron}
+    if kind == "every":
+        every = str(raw.get("every") or "").strip()
+        if not every:
+            raise ValueError("Interval is required")
+        return {"type": "every", "every": every}
+    raise ValueError("Schedule type must be cron or every")
+
+
+async def _broadcast_automations(client: OCClient, broadcast_all: Any) -> list[dict[str, Any]]:
+    raw = await client.list_automations()
+    automations = [_normalize_automation(item) for item in raw if isinstance(item, dict)]
+    await broadcast_all({"type": "automations_state", "automations": automations})
+    return automations
 
 
 def _is_per_user_chats_enabled(settings_mgr: SettingsManager | None) -> bool:
@@ -1182,6 +1236,94 @@ async def _dispatch_ws_command(
             if error:
                 payload["error"] = error
             await send_json(payload)
+        elif cmd == "automations_list":
+            await _broadcast_automations(client, broadcast_all)
+        elif cmd == "automation_create":
+            name = str(data.get("name") or "").strip()
+            prompt = str(data.get("prompt") or "").strip()
+            if not name or not prompt:
+                await send_json({"type": "error", "error": "Enter a name and a prompt for the scheduled prompt."})
+                return
+            trigger = _automation_trigger(data.get("trigger"))
+            created = await client.new_session()
+            sid = str(
+                (created or {}).get("sessionId") or (created or {}).get("activeSessionId") or ""
+            ).strip()
+            if not sid:
+                raise RuntimeError("Could not create a chat session for the scheduled prompt")
+            await client.create_automation(
+                {
+                    "name": name,
+                    "trigger": trigger,
+                    "action": {"type": "prompt", "prompt": prompt, "to": {"session": sid}},
+                    "sessionID": sid,
+                }
+            )
+            await _broadcast_automations(client, broadcast_all)
+        elif cmd == "automation_update":
+            aid = str(data.get("id") or "").strip()
+            if not aid:
+                await send_json({"type": "error", "error": "Missing automation ID"})
+                return
+            patch: dict[str, Any] = {}
+            if data.get("name") is not None:
+                name = str(data.get("name") or "").strip()
+                if not name:
+                    await send_json({"type": "error", "error": "Name cannot be empty"})
+                    return
+                patch["name"] = name
+            if data.get("trigger") is not None:
+                patch["trigger"] = _automation_trigger(data.get("trigger"))
+            if data.get("prompt") is not None:
+                prompt = str(data.get("prompt") or "").strip()
+                if not prompt:
+                    await send_json({"type": "error", "error": "Prompt cannot be empty"})
+                    return
+                current = next(
+                    (
+                        item
+                        for item in await client.list_automations()
+                        if isinstance(item, dict) and str(item.get("id") or "") == aid
+                    ),
+                    None,
+                )
+                if current is None:
+                    raise RuntimeError("Automation not found")
+                action = current.get("action") if isinstance(current.get("action"), dict) else {}
+                target = action.get("to") if isinstance(action.get("to"), dict) else None
+                if not target:
+                    sid = str(current.get("sessionID") or "").strip()
+                    if sid:
+                        target = {"session": sid}
+                if not target:
+                    raise RuntimeError("Automation has no target session")
+                patch["action"] = {"type": "prompt", "prompt": prompt, "to": target}
+            if not patch:
+                await send_json({"type": "error", "error": "No changes provided"})
+                return
+            await client.update_automation(aid, patch)
+            await _broadcast_automations(client, broadcast_all)
+        elif cmd == "automation_delete":
+            aid = str(data.get("id") or "").strip()
+            if not aid:
+                await send_json({"type": "error", "error": "Missing automation ID"})
+                return
+            await client.delete_automation(aid)
+            await _broadcast_automations(client, broadcast_all)
+        elif cmd == "automation_pause":
+            aid = str(data.get("id") or "").strip()
+            if not aid:
+                await send_json({"type": "error", "error": "Missing automation ID"})
+                return
+            await client.pause_automation(aid)
+            await _broadcast_automations(client, broadcast_all)
+        elif cmd == "automation_resume":
+            aid = str(data.get("id") or "").strip()
+            if not aid:
+                await send_json({"type": "error", "error": "Missing automation ID"})
+                return
+            await client.resume_automation(aid)
+            await _broadcast_automations(client, broadcast_all)
         elif cmd == "start_login":
             async def _on_login_success() -> None:
                 if hasattr(client, "auth_required"):
