@@ -564,20 +564,25 @@ function baseState(page, data, extra = {}) {
   ctrl.openSettings('usage');
   assert(sent.some((m) => m.type === 'run_local_command' && m.command === 'usage'), 'usage not refreshed on open');
   let text = bodyText(settingsBody);
-  for (const needle of ['Anthropic', 'Stub Provider', 'OpenCode Go', 'Models used', 'echo', '3 steps', '137 tokens', '$0.2500', 'Context window', '25% used', '1,000 / 4,000 tokens', 'Total tokens', '12,345', '$0.0123', 'Statistics']) {
-    assert(text.includes(needle), needle + ' missing: ' + text);
-  }
-  assert(!text.includes('OpenCode Go · Rolling'), 'plan meter shown for wrong provider: ' + text);
-
-  buttonByText(settingsBody, 'OpenCode Go').trigger('click');
-  assert.strictEqual(state.settings.usageProvider, 'opencode-go');
-  text = bodyText(settingsBody);
-  for (const needle of ['OpenCode Go · Rolling', '75% left', 'Budgets · b1', '$5.00 / $10.00']) {
+  for (const needle of ['Provider', 'Anthropic', 'Stub Provider', 'OpenCode Go · Rolling', '75% left', 'Budgets · b1', '$5.00 / $10.00']) {
     assert(text.includes(needle), needle + ' missing: ' + text);
   }
   assert(!text.includes('Context window'), 'session should hide for another provider: ' + text);
-
-  buttonByText(settingsBody, 'Anthropic').trigger('click');
+  const select = findAll(settingsBody, (el) => el.attributes && el.attributes.id === 'set-usage-provider')[0];
+  assert(select, 'provider dropdown missing');
+  assert.deepStrictEqual(select.children.map((o) => o.value), ['anthropic', 'stub', 'opencode-go']);
+  assert('selected' in select.children.find((o) => o.value === 'opencode-go').attributes);
+  select.value = 'stub';
+  select.trigger('change');
+  assert.strictEqual(state.settings.usageProvider, 'stub');
+  text = bodyText(settingsBody);
+  for (const needle of ['Stub Provider', 'Models used', 'echo', '3 steps', '137 tokens', '$0.2500', 'Context window', '25% used', '1,000 / 4,000 tokens', 'Total tokens', '12,345', '$0.0123', 'Statistics']) {
+    assert(text.includes(needle), needle + ' missing: ' + text);
+  }
+  assert(!text.includes('OpenCode Go · Rolling'), 'plan meter shown for wrong provider: ' + text);
+  const select2 = findAll(settingsBody, (el) => el.attributes && el.attributes.id === 'set-usage-provider')[0];
+  select2.value = 'anthropic';
+  select2.trigger('change');
   text = bodyText(settingsBody);
   assert(text.includes('No plan quota reported for Anthropic'), text);
   assert(!text.includes('Models used'), text);

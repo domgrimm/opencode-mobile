@@ -2415,11 +2415,13 @@
       const providers = Array.from(byId.values());
       const session = usage && usage.session && typeof usage.session === "object" ? usage.session : null;
       const sessionProvider = session && session.providerID ? String(session.providerID) : "";
-      const withData = providers.find((p) => p.groups.length || p.models.length);
+      const planProvider = providers.find((p) => p.groups.length);
+      const withModels = providers.find((p) => p.models.length) || planProvider;
       let selectedId = String(state.settings.usageProvider || "");
       if (!byId.has(selectedId)) {
-        if (sessionProvider && byId.has(sessionProvider)) selectedId = sessionProvider;
-        else if (withData) selectedId = withData.id;
+        if (planProvider) selectedId = planProvider.id;
+        else if (sessionProvider && byId.has(sessionProvider)) selectedId = sessionProvider;
+        else if (withModels) selectedId = withModels.id;
         else if (providers.length) selectedId = providers[0].id;
         else selectedId = "";
       }
@@ -2456,12 +2458,26 @@
         providers.length
           ? h(
               "div",
-              { class: "set-actions" },
-              providers.map((p) =>
-                btn(p.name || p.id, () => {
-                  state.settings.usageProvider = p.id;
-                  renderSettings();
-                }, { cls: p.id === selectedId ? "primary" : "" })
+              { class: "set-row" },
+              labelBlock("Provider", null, "Switch to see this provider's usage."),
+              h(
+                "select",
+                {
+                  class: "set-select",
+                  id: "set-usage-provider",
+                  "aria-label": "Usage provider",
+                  onchange: (e) => {
+                    state.settings.usageProvider = e.target.value;
+                    renderSettings();
+                  },
+                },
+                providers.map((p) =>
+                  h("option", {
+                    value: p.id,
+                    selected: p.id === selectedId,
+                    text: p.name || p.id,
+                  })
+                )
               )
             )
           : null,

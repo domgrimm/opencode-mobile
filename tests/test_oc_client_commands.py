@@ -6,9 +6,11 @@ import asyncio
 import inspect
 import json
 import os
+import sqlite3
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -18,6 +20,7 @@ if str(APP_DIR) not in sys.path:
     sys.path.insert(0, str(APP_DIR))
 
 from oc_client import OCClient, MAX_ATTACHMENT_BASE64_CHARS  # noqa: E402
+import oc_client as oc_client_mod  # noqa: E402
 
 
 def base_routes(session_dir: str = "/tmp") -> dict:
@@ -702,6 +705,65 @@ class OCCommandTests(unittest.IsolatedAsyncioTestCase):
             await client.list_automations()
         with self.assertRaises(ValueError):
             await client.update_automation("", {"name": "x"})
+
+    async def test_usage_direct_go_fallback_and_helpers(self) -> None:
+        meters = oc_client_mod._go_meters_from_response({
+            "usage": {
+                "rolling": {"status": "ok", "percent": 12, "resetsAt": "2026-12-20T00:00:00Z"},
+                "weekly": {"status": "rate-limited", "percent": 100, "resetsAt": 1797700000000},
+                "monthly": {"status": "ok", "percent": 0},
+            }
+        })
+        self.assertEqual(meters["rolling"]["percent"], 12.0)
+        self.assertFalse(meters["rolling"]["limited"])
+        self.assertGreater(meters["rolling"]["resetsAt"], 1700000000000)
+        self.assertTrue(meters["weekly"]["limited"])
+        self.assertEqual(meters["weekly"]["resetsAt"], 1797700000000)
+        self.assertNotIn("resetsAt", meters["monthly"])
+
+        tmp = Path(tempfile.mkdtemp(prefix="oc-go-creds-"))
+        data_dir = tmp / ".local" / "share" / "opencode"
+        data_dir.mkdir(parents=True)
+        db = data_dir / "opencode.db"
+        con = sqlite3.connect(db)
+        con.execute("CREATE TABLE credential (integration_id text, value text, active integer, time_updated integer)")
+        con.execute("INSERT INTO credential VALUES ('opencode-go', ?, 1, 10)", (json.dumps({"type": "key", "key": "sk-go"}),))
+        con.execute("INSERT INTO credential VALUES ('opencode', ?, 1, 20)", (json.dumps({"type": "oauth", "access": "acc-1", "metadata": {"orgID": "org_1"}}),))
+        con.execute("INSERT INTO credential VALUES ('opencode-go', ?, 0, 30)", (json.dumps({"type": "key", "key": "sk-old"}),))
+        con.commit()
+        con.close()
+        env = {
+            "HOME": str(tmp),
+            "XDG_DATA_HOME": str(tmp / ".local/share"),
+            "OPENCODE_CONFIG_DIR": str(tmp / "cfg"),
+            "XDG_CONFIG_HOME": str(tmp / "xdg"),
+        }
+        with mock.patch.dict(os.environ, env, clear=False):
+            os.environ.pop("OPENCODE_API_KEY", None)
+            os.environ.pop("OPENCODE_DB", None)
+            tokens = oc_client_mod._opencode_go_tokens()
+        self.assertIn({"token": "sk-go", "orgID": ""}, tokens)
+        self.assertIn({"token": "acc-1", "orgID": "org_1"}, tokens)
+        self.assertNotIn("sk-old", [t["token"] for t in tokens])
+
+    async def test_usage_command_uses_direct_go_usage_when_limits_missing(self) -> None:
+        routes = base_routes()
+        routes["_dir"] = "/tmp"
+        routes[("GET", "/api/experimental/usage/limits")] = {"location": {"directory": "/tmp"}, "data": None}
+        client = await self._start(FakeTransport(routes))
+        direct = {
+            "rolling": {"percent": 10, "limited": False, "resetsAt": 1797626444000},
+            "weekly": {"percent": 40, "limited": False, "resetsAt": 1797626444000},
+            "monthly": {"percent": 90, "limited": False, "resetsAt": 1797626444000},
+        }
+        with mock.patch.object(OCClient, "_direct_go_usage", new=mock.AsyncMock(return_value=direct)):
+            usage = await client.run_cli_info("usage")
+        groups = usage["data"]["groups"]
+        self.assertEqual(groups[0]["name"], "OpenCode Go")
+        self.assertEqual([b["name"] for b in groups[0]["buckets"]], ["Rolling", "Weekly", "Monthly"])
+        self.assertAlmostEqual(groups[0]["buckets"][0]["remaining_fraction"], 0.9)
+        by_id = {p["id"]: p for p in usage["data"]["providers"]}
+        self.assertEqual(by_id["opencode-go"]["groups"][0]["name"], "OpenCode Go")
 
 
 if __name__ == "__main__":

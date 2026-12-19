@@ -13,6 +13,7 @@ import json
 import logging
 import os
 import re
+import sqlite3
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -137,6 +138,144 @@ def _compact_value(val: Any, limit: int = MAX_FIELD_CHARS, depth: int = 0) -> An
             out[str(k)] = _compact_value(v, limit, depth + 1)
         return out
     return _truncate_str(str(val), limit)
+
+
+def _to_epoch_ms(value: Any) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        n = int(value)
+        return n if n > 0 else None
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        if text.isdigit():
+            return int(text)
+        return int(datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp() * 1000)
+    except ValueError:
+        try:
+            return int(float(text))
+        except ValueError:
+            return None
+
+
+def _go_meters_from_response(body: Any) -> dict[str, dict[str, Any]] | None:
+    """Normalize OpenCode Go's `/zen/go/v1/usage` response to the limits.go shape."""
+    if not isinstance(body, dict):
+        return None
+    usage = body.get("usage") if isinstance(body.get("usage"), dict) else body
+    meters = usage.get("go") if isinstance(usage.get("go"), dict) else usage
+    if not isinstance(meters, dict):
+        return None
+    out: dict[str, dict[str, Any]] = {}
+    for name in ("rolling", "weekly", "monthly"):
+        meter = meters.get(name)
+        if not isinstance(meter, dict):
+            continue
+        try:
+            pct = float(meter.get("percent") or 0)
+        except (TypeError, ValueError):
+            pct = 0.0
+        normalized: dict[str, Any] = {
+            "percent": pct,
+            "limited": str(meter.get("status") or "").lower() == "rate-limited",
+        }
+        resets = meter.get("resetsAt") if meter.get("resetsAt") is not None else meter.get("resets_at")
+        ms = _to_epoch_ms(resets)
+        if ms:
+            normalized["resetsAt"] = ms
+        out[name] = normalized
+    return out or None
+
+
+def _opencode_go_tokens() -> list[dict[str, str]]:
+    """Find OpenCode Go credentials the server can use for the usage endpoint.
+
+    OpenCode exposes plan usage only for an OpenCode Console connection; Go keys
+    configured as a provider are stored in OpenCode's credential DB and accept
+    the same `/zen/go/v1/usage` endpoint with a plain Bearer header.
+    """
+    tokens: list[dict[str, str]] = []
+    seen: set[str] = set()
+
+    def add(token: Any, org_id: Any = "") -> None:
+        value = str(token or "").strip()
+        if not value or value == "public" or value in seen:
+            return
+        seen.add(value)
+        tokens.append({"token": value, "orgID": str(org_id or "").strip()})
+
+    add(os.environ.get("OPENCODE_API_KEY"))
+    cfg_dirs: list[Path] = []
+    if os.environ.get("OPENCODE_CONFIG_DIR"):
+        cfg_dirs.append(Path(os.environ["OPENCODE_CONFIG_DIR"]))
+    if os.environ.get("XDG_CONFIG_HOME"):
+        cfg_dirs.append(Path(os.environ["XDG_CONFIG_HOME"]) / "opencode")
+    if os.environ.get("HOME"):
+        cfg_dirs.append(Path(os.environ["HOME"]) / ".config/opencode")
+    cfg_dirs.append(Path("/data/.config/opencode"))
+    for cfg_dir in cfg_dirs:
+        cfg_file = cfg_dir / "opencode.json"
+        if not cfg_file.is_file():
+            continue
+        try:
+            cfg = json.loads(cfg_file.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        providers = cfg.get("providers") if isinstance(cfg, dict) else None
+        provider = providers.get("opencode-go") if isinstance(providers, dict) else None
+        if not isinstance(provider, dict):
+            continue
+        for settings_key in ("settings", "options"):
+            settings = provider.get(settings_key)
+            if isinstance(settings, dict):
+                add(settings.get("apiKey"))
+
+    db_paths: list[Path] = []
+    db_env = (os.environ.get("OPENCODE_DB") or "").strip()
+    if db_env and db_env != ":memory:":
+        db_paths.append(Path(db_env))
+    for base in (
+        Path(os.environ["XDG_DATA_HOME"]) / "opencode" if os.environ.get("XDG_DATA_HOME") else None,
+        Path(os.environ.get("HOME", "")) / ".local/share/opencode" if os.environ.get("HOME") else None,
+        Path("/data/.local/share/opencode"),
+        Path("/root/.local/share/opencode"),
+    ):
+        if base is not None:
+            db_paths.append(base / "opencode.db")
+    seen_dbs: set[str] = set()
+    for db_path in db_paths:
+        try:
+            key = str(db_path.resolve())
+        except Exception:
+            key = str(db_path)
+        if key in seen_dbs or not db_path.is_file():
+            continue
+        seen_dbs.add(key)
+        try:
+            con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=2.0)
+            try:
+                rows = con.execute(
+                    "SELECT integration_id, value FROM credential WHERE active = 1 "
+                    "AND integration_id IN ('opencode-go', 'opencode') "
+                    "ORDER BY CASE integration_id WHEN 'opencode-go' THEN 0 ELSE 1 END, time_updated DESC"
+                ).fetchall()
+            finally:
+                con.close()
+        except Exception:
+            continue
+        for _integration_id, raw in rows:
+            try:
+                value = json.loads(raw) if isinstance(raw, str) else {}
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(value, dict):
+                continue
+            meta = value.get("metadata") if isinstance(value.get("metadata"), dict) else {}
+            org_id = meta.get("orgID") or meta.get("orgId") or meta.get("org_id") or ""
+            add(value.get("key") or value.get("access") or value.get("token"), org_id)
+    return tokens
 
 
 def _context_usage_dict(raw: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -3890,27 +4029,30 @@ class OCClient:
                         session_info["details"] = details
             groups: list[dict[str, Any]] = []
             limits = await self._experimental_usage_limits()
+            go = limits.get("go") if isinstance(limits, dict) and isinstance(limits.get("go"), dict) else None
+            if not go:
+                go = await self._direct_go_usage()
+            if go:
+                buckets = []
+                for name in ("rolling", "weekly", "monthly"):
+                    meter = go.get(name)
+                    if not isinstance(meter, dict):
+                        continue
+                    try:
+                        pct = float(meter.get("percent") or 0)
+                    except (TypeError, ValueError):
+                        pct = 0.0
+                    bucket: dict[str, Any] = {
+                        "name": name.capitalize(),
+                        "remaining_fraction": round(max(0.0, min(1.0, 1.0 - pct / 100.0)), 4),
+                    }
+                    resets = meter.get("resetsAt")
+                    if resets:
+                        bucket["description"] = f"Resets {_ms_to_iso(resets)}"
+                    buckets.append(bucket)
+                if buckets:
+                    groups.append({"name": "OpenCode Go", "buckets": buckets})
             if isinstance(limits, dict):
-                go = limits.get("go") if isinstance(limits.get("go"), dict) else None
-                if go:
-                    buckets: list[dict[str, Any]] = []
-                    for name in ("rolling", "weekly", "monthly"):
-                        meter = go.get(name)
-                        if not isinstance(meter, dict):
-                            continue
-                        try:
-                            pct = float(meter.get("percent") or 0)
-                        except (TypeError, ValueError):
-                            pct = 0.0
-                        bucket: dict[str, Any] = {
-                            "name": name.capitalize(),
-                            "remaining_fraction": round(max(0.0, min(1.0, 1.0 - pct / 100.0)), 4),
-                        }
-                        if meter.get("resetsAt"):
-                            bucket["description"] = f"Resets {_ms_to_iso(meter['resetsAt'])}"
-                        buckets.append(bucket)
-                    if buckets:
-                        groups.append({"name": "OpenCode Go", "buckets": buckets})
                 budgets = limits.get("budgets") if isinstance(limits.get("budgets"), list) else []
                 if budgets:
                     buckets = []
@@ -5495,12 +5637,41 @@ class OCClient:
 
     async def _experimental_usage_limits(self) -> dict[str, Any] | None:
         try:
-            body = await self._api("GET", "/api/experimental/usage/limits", timeout=15.0)
+            body = await self._api(
+                "GET",
+                "/api/experimental/usage/limits",
+                params={"location[directory]": self.cwd},
+                timeout=15.0,
+            )
         except Exception as exc:
             logger.debug("Experimental usage limits failed: %s", exc)
             return None
         data = body.get("data") if isinstance(body, dict) else body
         return data if isinstance(data, dict) else None
+
+    async def _direct_go_usage(self) -> dict[str, dict[str, Any]] | None:
+        candidates = _opencode_go_tokens()
+        if not candidates:
+            return None
+        timeout = aiohttp.ClientTimeout(total=10.0, sock_connect=5.0)
+        url = "https://opencode.ai/zen/go/v1/usage"
+        async with aiohttp.ClientSession() as session:
+            for candidate in candidates:
+                headers = {"Authorization": f"Bearer {candidate['token']}", "Accept": "application/json"}
+                if candidate.get("orgID"):
+                    headers["x-opencode-org-id"] = candidate["orgID"]
+                try:
+                    async with session.get(url, headers=headers, timeout=timeout) as resp:
+                        if resp.status != 200:
+                            continue
+                        body = await resp.json(content_type=None)
+                except Exception as exc:
+                    logger.debug("OpenCode Go usage lookup failed: %s", exc)
+                    continue
+                meters = _go_meters_from_response(body)
+                if meters:
+                    return meters
+        return None
 
     async def _experimental_session_stats(
         self, params: dict[str, Any] | None = None
