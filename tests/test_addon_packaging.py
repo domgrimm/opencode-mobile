@@ -23,12 +23,12 @@ class TestAddonPackaging(unittest.TestCase):
 
     def test_config_yaml_and_translations(self) -> None:
         cfg = yaml.safe_load((ADDON / "config.yaml").read_text(encoding="utf-8"))
-        self.assertEqual(cfg["name"], "OpenCode Mobile (Beta)")
+        self.assertEqual(cfg["name"], "OpenCode HA")
         self.assertEqual(cfg["slug"], "opencode_mobile")
         self.assertEqual(cfg["stage"], "experimental")
         self.assertEqual(cfg["url"], "https://github.com/domgrimm/opencode-mobile")
-        self.assertEqual(cfg["panel_title"], "OpenCode Beta")
-        self.assertEqual(cfg["panel_icon"], "mdi:console")
+        self.assertEqual(cfg["panel_title"], "OpenCode HA")
+        self.assertEqual(cfg["panel_icon"], "mdi:message-processing")
         self.assertIn("opencode", str(cfg.get("description", "")).lower())
         self.assertTrue(cfg["ingress"])
         self.assertEqual(cfg["ingress_port"], 7681)
