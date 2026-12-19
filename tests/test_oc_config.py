@@ -214,6 +214,12 @@ class OcConfigTests(unittest.TestCase):
             self.assertEqual(oc_config.load_config(target)["model"], "new/model")
             self.assertEqual(stat.S_IMODE(os.stat(target).st_mode), 0o600)
 
+    def test_model_string_with_variant_is_normalized_to_object(self) -> None:
+        cfg = oc_config.merge_addon_keys({"model": "opencode-go/glm-5#high"}, {})
+        self.assertEqual(cfg["model"], {"providerID": "opencode-go", "model": "glm-5", "variant": "high"})
+        plain = oc_config.merge_addon_keys({"model": "opencode-go/glm-5"}, {})
+        self.assertEqual(plain["model"], "opencode-go/glm-5")
+
     def test_cli_reads_options_and_writes_config(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

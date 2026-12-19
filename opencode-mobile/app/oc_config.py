@@ -254,6 +254,19 @@ def merge_addon_keys(cfg: dict[str, Any], options: dict[str, Any]) -> dict[str, 
     opts = options if isinstance(options, dict) else {}
     result: dict[str, Any] = copy.deepcopy(base)
 
+    # Earlier releases wrote "provider/model#variant"; OpenCode only applies
+    # variants from the object form, so normalize existing configs.
+    model_val = result.get("model")
+    if isinstance(model_val, str) and "#" in model_val:
+        provider_id, _, rest = model_val.partition("/")
+        model_id, _, variant = rest.partition("#")
+        if provider_id.strip() and model_id.strip() and variant.strip():
+            result["model"] = {
+                "providerID": provider_id.strip(),
+                "model": model_id.strip(),
+                "variant": variant.strip(),
+            }
+
     # Guardrails and baseline permissions always survive and come first.
     result["permissions"] = _merge_rules(BASELINE_PERMISSIONS, base.get("permissions"))
     result["policies"] = _merge_rules(BASELINE_POLICIES, base.get("policies"))
