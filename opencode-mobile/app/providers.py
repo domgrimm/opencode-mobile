@@ -198,6 +198,7 @@ class ProviderLogin:
             "state": self.state,
             "providerId": self.provider_id,
             "methodId": self.method_id,
+            "methodType": self._method_type,
             "attemptId": self.attempt_id,
             "message": self.message,
             "providers": list(self.providers),

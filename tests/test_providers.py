@@ -224,6 +224,7 @@ class ProviderLoginTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(snap["state"], "wait_code")
         self.assertEqual(snap["status"], "awaiting_code")
         self.assertTrue(snap["active"])
+        self.assertEqual(snap["methodType"], "key")
         self.assertTrue(snap["attemptId"])
         self._assert_last_event("wait_code")
 
