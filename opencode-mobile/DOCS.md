@@ -50,7 +50,7 @@ In-app provider sign-in (API key and OAuth modal), local OpenAI-compatible model
 | `allowed_apps` | `list(str)` | `[]` | Per-app opt-in allowlist of Home Assistant app slugs (default off) that the agent may inspect/control via `ha-api app` and auto-wire MCP servers for, managed in **Settings → Connected apps** *(planned)*. |
 | `per_user_chats` | `bool` | `false` | Gives each Home Assistant user their own chat view and sidebar list (UI-level conversation separation only; users still share the OpenCode server, `/homeassistant`, and provider credentials) *(planned)*. |
 | `notify_service` | `str` | `""` | Home Assistant notify service (for example `notify.mobile_app_your_phone`) for notifications when a turn finishes or needs input *(planned)*. |
-| `event_token` | `password` | `""` | When set, allows Home Assistant automations to send events to OpenCode through the bridge's authenticated endpoint *(planned)*. |
+| `event_token` | `password` | `""` | When set, allows Home Assistant automations to send events to OpenCode through the bridge's authenticated endpoint (`/api/ha-event`). |
 
 ### Execution Modes Explained
 
@@ -60,6 +60,42 @@ In-app provider sign-in (API key and OAuth modal), local OpenAI-compatible model
 - **`auto`**: no approval prompts. Requires **`allow_full_auto: true`**; otherwise it is unavailable and the add-on falls back to asking.
 
 Modes map to OpenCode agents in the generated config (`ha-safe`, `ha-accept-edits`, `ha-full-auto`, plus the built-in `plan` agent). The generated `permissions` and `policies` are always present so approvals cannot remove guardrails.
+
+---
+
+## Home Assistant Automations (Webhook Events)
+
+Set `event_token` in the add-on configuration to enable `POST /api/ha-event`. While it is empty the endpoint returns `404`. The endpoint is reachable only inside Home Assistant's network (the add-on port is not exposed to the host/LAN): Home Assistant Core calls the add-on's own hostname or internal IP.
+
+The add-on hostname is the app slug with dashes, for example `d5dfaefb-opencode-mobile` (or use the add-on's internal IP from the Supervisor network). Configure a `rest_command` in `configuration.yaml`:
+
+```yaml
+rest_command:
+  opencode_event:
+    url: "http://d5dfaefb-opencode-mobile:7681/api/ha-event"
+    method: POST
+    headers:
+      X-Event-Token: !secret opencode_event_token
+      Content-Type: application/json
+    payload: '{"prompt": "{{ prompt }}"}'
+```
+
+The request body is JSON with a required `prompt` string and an optional `session_id` string:
+
+```json
+{"prompt": "The front door was unlocked", "session_id": "ses_optional"}
+```
+
+Without `session_id` the prompt is sent to the active/default session. Responses: `202` `{"ok": true, "sessionId": "..."}`, `400` for a missing/empty prompt or invalid body, `401` `{"error": "unauthorized"}` for a missing/wrong `X-Event-Token`, `404` when `event_token` is not configured, and `502` if OpenCode fails to accept the prompt.
+
+Example automation action:
+
+```yaml
+action:
+  - service: rest_command.opencode_event
+    data:
+      prompt: "Front door was unlocked at {{ now().strftime('%H:%M') }}"
+```
 
 ---
 

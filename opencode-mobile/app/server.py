@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import time
 from pathlib import Path
 from typing import Any
@@ -266,7 +267,7 @@ async def _ingress_access_middleware(
     request: web.Request,
     handler: Any,
 ) -> web.StreamResponse:
-    if request.path == "/api/health":
+    if request.path in ("/api/health", "/api/ha-event"):
         return await handler(request)
     app = request.app
     auth = await _resolve_ingress_user(request, app)
@@ -293,7 +294,8 @@ async def _security_and_cache_middleware(
     handler: Any,
 ) -> web.StreamResponse:
     if (
-        os.environ.get("SUPERVISOR_TOKEN", "").strip()
+        request.path != "/api/ha-event"
+        and os.environ.get("SUPERVISOR_TOKEN", "").strip()
         and os.environ.get("OC_ALLOW_NON_INGRESS", "").strip().lower() != "true"
     ):
         remote = (request.remote or "").strip()
@@ -677,6 +679,41 @@ def create_app(
             }
         )
 
+    async def handle_ha_event(request: web.Request) -> web.Response:
+        settings_mgr: SettingsManager = app["settings_mgr"]
+        try:
+            raw_opts = settings_mgr._read_options_raw()
+        except Exception:
+            raw_opts = {}
+        token_val = raw_opts.get("event_token")
+        if token_val is None:
+            token_val = settings_mgr.addon_options().get("event_token")
+        expected = token_val.strip() if isinstance(token_val, str) else ""
+        if not expected:
+            return web.json_response({"error": "not found"}, status=404)
+        provided = request.headers.get("X-Event-Token") or ""
+        if not secrets.compare_digest(provided.encode("utf-8"), expected.encode("utf-8")):
+            return web.json_response({"error": "unauthorized"}, status=401)
+        try:
+            data = await request.json()
+        except Exception:
+            return web.json_response({"error": "invalid json"}, status=400)
+        if not isinstance(data, dict):
+            return web.json_response({"error": "invalid body"}, status=400)
+        prompt = data.get("prompt")
+        if not isinstance(prompt, str) or not prompt.strip():
+            return web.json_response({"error": "prompt is required"}, status=400)
+        session_id = data.get("session_id")
+        if not isinstance(session_id, str) or not session_id.strip():
+            session_id = None
+        try:
+            res = await client.send_prompt(text=prompt, session_id=session_id)
+        except Exception as exc:
+            logger.warning("HA event prompt failed: %s", type(exc).__name__)
+            return web.json_response({"error": "upstream failed"}, status=502)
+        sid = res.get("sessionId") if isinstance(res, dict) else None
+        return web.json_response({"ok": True, "sessionId": sid}, status=202)
+
     # ------------------------------------------------------------------
     # Chat WebSocket Endpoint (./ws)
     # ------------------------------------------------------------------
@@ -1054,6 +1091,7 @@ def create_app(
 
     app.router.add_get("/", handle_index)
     app.router.add_get("/api/health", handle_health)
+    app.router.add_post("/api/ha-event", handle_ha_event)
     app.router.add_get("/api/artifact-file", handle_artifact_file)
     app.router.add_get("/ws", handle_ws)
     app.router.add_static("/static", STATIC_DIR, show_index=False)
