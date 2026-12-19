@@ -8,12 +8,13 @@ Researched against the OpenCode V2 docs and OpenAPI spec on 2026-12-19.
 
 ## Status (2026-12-19)
 
-Phases 0 to 3 are built and committed; nothing has been tested on a real Home Assistant install yet.
+Phases 0 to 3 are built, committed and installed on a real Home Assistant box.
 
 - **Done:** the engine adapter, bridge, harness plugin, front end, packaging and the contract test.
-- **Verified:** 143 unit tests pass. The stack (stub model, OpenCode 2.6.4, bridge, chat UI, Desktop page) ran end to end in a headless browser with no page errors.
-- **Not verified:** the built image on a Home Assistant box, sign-in with a real provider, notifications, and the plugin's backup code beyond the one manual check.
-- **Still to do from phase 4:** provider sign-in from the UI on a real provider, scheduled prompts, Home Assistant events into OpenCode, new icon and logo artwork.
+- **Verified:** all unit tests pass (`python -m unittest discover -s tests`). The stack (stub model, OpenCode 2.6.4, bridge, chat UI, Desktop page) ran end to end in a headless browser with no page errors. On the real box (Home Assistant OS 18.4, local build) the add-on builds, starts and chats with OpenCode's free models (user report).
+- **iOS fix:** the Desktop UI now opens inside the app page instead of a new tab. The Home Assistant iOS app hands new tabs to Safari, which is not signed in to Home Assistant. "Open sign-in" keeps opening in the device browser on purpose: after a provider sign-in, the browser is sent to an address on the phone itself that only a browser's address bar can show, so the code must be copied back and pasted.
+- **Not verified:** the Desktop UI and sign-in in the Home Assistant iOS app itself, sign-in with a real provider, notifications, and the plugin's backup code beyond the one manual check.
+- **Still to do from phase 4:** scheduled prompts, Home Assistant events into OpenCode, new icon and logo artwork.
 - **Known gap:** the adapter is about 5,300 lines, larger than planned.
 - **Testing rule:** any local OpenCode test server must run with an isolated home folder. OpenCode reads `auth.json` from its data folder even when the config and database are pointed elsewhere.
 
