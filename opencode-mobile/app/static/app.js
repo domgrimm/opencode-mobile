@@ -20,7 +20,6 @@
     sessionSearch: $("session-search"),
     sessionsList: $("sessions-list"),
     agentVersion: $("agent-version"),
-    btnOpenProviders: $("btn-open-providers"),
     btnOpenDesktop: $("btn-open-desktop"),
     btnOpenTerminal: $("btn-open-terminal"),
     btnOpenSettings: $("btn-open-settings"),
@@ -709,7 +708,6 @@
       submitLoginCode();
     }
   });
-  if (els.btnOpenProviders) els.btnOpenProviders.addEventListener("click", openProvidersModal);
   if (els.btnOpenDesktop) els.btnOpenDesktop.addEventListener("click", openDesktopUI);
 
   // ========================================================================
@@ -1257,9 +1255,6 @@
     }
     if (els.btnOpenTerminal) {
       els.btnOpenTerminal.classList.toggle("hidden", !state.isAdmin);
-    }
-    if (els.btnOpenProviders) {
-      els.btnOpenProviders.classList.toggle("hidden", !state.isAdmin);
     }
     if (els.btnOpenDesktop) {
       els.btnOpenDesktop.classList.toggle("hidden", !state.isAdmin);

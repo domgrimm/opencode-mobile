@@ -70,9 +70,7 @@ class ProvidersModalTests(unittest.TestCase):
         ):
             self.assertIn(f'id="{elem_id}"', html)
         self.assertIn("Connect provider", html)
-        self.assertIn("btn-open-providers", html)
         self.assertIn("Providers", html)
-        self.assertIn('id="btn-open-providers" class="drawer-footer-row hidden"', html)
 
         self.assertIn('{ type: "providers_list" }', app)
         self.assertIn('case "providers_list":', app)
@@ -93,8 +91,6 @@ class ProvidersModalTests(unittest.TestCase):
         self.assertIn('showToast("Connected")', app)
         self.assertIn('els.loginError.textContent = state.login.error;', app)
         self.assertIn('opencode auth login', html)
-        # Admin-only drawer gating from the snapshot.
-        self.assertIn('els.btnOpenProviders.classList.toggle("hidden", !state.isAdmin)', app)
 
     def test_key_and_oauth_methods_share_the_modal_fields(self) -> None:
         app = read(APP_JS)
