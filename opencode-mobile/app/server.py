@@ -290,7 +290,7 @@ def _forbidden_response(request: web.Request, *, terminal_only: bool = False) ->
         msg = (
             "Administrator access is required to use the Terminal tab."
             if terminal_only
-            else "Administrator approval is required to use OpenCode Mobile."
+            else "Administrator approval is required to use OpenCode HA."
         )
         return web.json_response({"error": msg}, status=403)
     if terminal_only:
@@ -309,10 +309,10 @@ def _forbidden_response(request: web.Request, *, terminal_only: bool = False) ->
         text=(
             "<html><body style='font-family:system-ui;background:#0f1419;color:#e6edf3;padding:24px'>"
             "<h3>Administrator access required</h3>"
-            "<p>Access to OpenCode Mobile is restricted to Home Assistant administrators "
+            "<p>Access to OpenCode HA is restricted to Home Assistant administrators "
             "unless your user account is explicitly listed in <code>allowed_non_admin_users</code>.</p>"
             "<p>Ask a Home Assistant administrator to add your exact username or user ID in "
-            "Settings → Apps → OpenCode Mobile → Configuration.</p></body></html>"
+            "Settings → Apps → OpenCode HA → Configuration.</p></body></html>"
         ),
     )
 

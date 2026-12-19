@@ -1205,10 +1205,10 @@
         ),
         setNote(
           readOnlyNonAdmin
-            ? "Add-on configuration is managed by a Home Assistant administrator in Settings → Apps → OpenCode Mobile → Configuration."
+            ? "Add-on configuration is managed by a Home Assistant administrator in Settings → Apps → OpenCode HA → Configuration."
             : addonLocked
             ? "Add-on options can only be changed when this runs as a Home Assistant add-on."
-            : "Per-user chats applies immediately as UI conversation separation (not container isolation); most other add-on options take effect after restart. Non-admin allowlist, Auto mode (allow_full_auto), and Terminal tab are managed in Home Assistant: Settings → Apps → OpenCode Mobile → Configuration."
+            : "Per-user chats applies immediately as UI conversation separation (not container isolation); most other add-on options take effect after restart. Non-admin allowlist, Auto mode (allow_full_auto), and Terminal tab are managed in Home Assistant: Settings → Apps → OpenCode HA → Configuration."
         ),
 
         ...(readOnlyNonAdmin ? [] : renderCustomProviders()),

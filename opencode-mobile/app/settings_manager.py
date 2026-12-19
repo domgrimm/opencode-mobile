@@ -554,7 +554,7 @@ class SettingsManager:
         for key, value in patch.items():
             if key in HA_ONLY_ADDON_OPTIONS:
                 raise SettingsError(
-                    f"{key} can only be changed in Home Assistant: Settings → Apps → OpenCode Mobile → Configuration"
+                    f"{key} can only be changed in Home Assistant: Settings → Apps → OpenCode HA → Configuration"
                 )
             kind = ADDON_OPTION_TYPES.get(key)
             if kind is None:
@@ -611,7 +611,7 @@ class SettingsManager:
                 if key == "execution_mode" and value == "auto" and not current.get("allow_full_auto"):
                     raise SettingsError(
                         "execution_mode cannot be set to 'auto' until allow_full_auto is enabled in "
-                        "Home Assistant: Settings → Apps → OpenCode Mobile → Configuration"
+                        "Home Assistant: Settings → Apps → OpenCode HA → Configuration"
                     )
             merged[key] = value
         status, body = await self._http_post("/addons/self/options", {"options": merged})
@@ -1029,7 +1029,7 @@ class SettingsManager:
                     if self._read_options_raw().get("enable_terminal_tab") is False:
                         raise SettingsError(
                             "Local MCP servers require enable_terminal_tab to be enabled in "
-                            "Home Assistant: Settings → Apps → OpenCode Mobile → Configuration"
+                            "Home Assistant: Settings → Apps → OpenCode HA → Configuration"
                         )
                     try:
                         parts = shlex.split(target)
