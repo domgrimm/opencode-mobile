@@ -13,9 +13,9 @@ Phases 0 to 3 are built, committed and installed on a real Home Assistant box.
 - **Done:** the engine adapter, bridge, harness plugin, front end, packaging and the contract test.
 - **Verified:** all unit tests pass (`python -m unittest discover -s tests`). The stack (stub model, OpenCode 2.6.4, bridge, chat UI, Desktop page) ran end to end in a headless browser with no page errors. On the real box (Home Assistant OS 18.4, local build) the add-on builds, starts and chats with OpenCode's free models (user report).
 - **iOS fix:** the Desktop UI now opens inside the app page instead of a new tab. The Home Assistant iOS app hands new tabs to Safari, which is not signed in to Home Assistant. "Open sign-in" keeps opening in the device browser on purpose: after a provider sign-in, the browser is sent to an address on the phone itself that only a browser's address bar can show, so the code must be copied back and pasted.
-- **Phase 4 shipped:** branding replaced with the official OpenCode mark and wordmark (256×256 icon, 512×512 logo, `mdi:console`); a token-gated `POST /api/ha-event` webhook lets a Home Assistant automation push an event into a chat as a prompt (`event_token` option).
-- **Not verified:** the Desktop UI and sign-in in the Home Assistant iOS app itself, sign-in with a real provider, notifications, the `/api/ha-event` call from a real HA automation, and the plugin's backup code beyond the one manual check.
-- **Still to do from phase 4:** scheduled prompts and the nightly health report.
+- **Phase 4 shipped:** branding replaced with the official OpenCode mark and wordmark (256×256 icon, 512×512 logo, `mdi:console`); a token-gated `POST /api/ha-event` webhook lets a Home Assistant automation push an event into a chat as a prompt (`event_token` option); a nightly health report (`opencode run --format json`, delivered to `notify_service` via a daily s6 timer).
+- **Not verified:** the Desktop UI and sign-in in the Home Assistant iOS app itself, sign-in with a real provider, notifications, the `/api/ha-event` call from a real HA automation, the nightly report on a real provider, and the plugin's backup code beyond the one manual check.
+- **Still to do from phase 4:** scheduled prompts.
 - **Known gap:** the adapter is about 5,300 lines, larger than planned.
 - **Testing rule:** any local OpenCode test server must run with an isolated home folder. OpenCode reads `auth.json` from its data folder even when the config and database are pointed elsewhere.
 
