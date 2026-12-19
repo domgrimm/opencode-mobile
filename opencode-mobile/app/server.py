@@ -1206,6 +1206,7 @@ async def _dispatch_ws_command(
                 data,
                 on_addon_updated=on_addon_updated,
                 is_admin=is_admin,
+                login_mgr=login_mgr,
             )
             return
         if cmd == "set_visible":
@@ -1797,6 +1798,7 @@ async def _handle_settings_command(
     on_addon_updated: Any = None,
     *,
     is_admin: bool = True,
+    login_mgr: Any = None,
 ) -> None:
     """Settings screen commands. Results always end with a fresh `settings_state`."""
     message = ""
@@ -1851,6 +1853,11 @@ async def _handle_settings_command(
             }
         )
     settings = await mgr.snapshot()
+    if login_mgr is not None:
+        if hasattr(login_mgr, "refresh_providers"):
+            settings["providers"] = await login_mgr.refresh_providers()
+        elif hasattr(login_mgr, "snapshot"):
+            settings["providers"] = list((login_mgr.snapshot() or {}).get("providers") or [])
     if not is_admin:
         settings.pop("model_restrictions", None)
         settings.pop("custom_providers", None)

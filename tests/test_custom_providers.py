@@ -228,6 +228,22 @@ class CustomProviderUnitTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("custom_providers", sent[-1]["settings"])
         self.assertNotIn(PROVIDER_KEY, json.dumps(sent))
 
+    async def test_settings_state_lists_providers_and_connection_state(self) -> None:
+        mgr = self._mgr()
+        sent: list[dict] = []
+
+        async def send(page: dict) -> None:
+            sent.append(page)
+
+        class Login:
+            async def refresh_providers(self):
+                return [{"id": "anthropic", "name": "Anthropic", "connected": True, "methods": []}]
+
+        await server._handle_settings_command(mgr, send, "settings_get", {}, is_admin=False, login_mgr=Login())
+        providers = sent[-1]["settings"]["providers"]
+        self.assertEqual(providers[0]["id"], "anthropic")
+        self.assertTrue(providers[0]["connected"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -499,6 +499,27 @@ function baseState(page, data, extra = {}) {
   assert(!bodyText(nonAdmin.settingsBody).includes('Scheduled prompts'), 'non-admin saw scheduled prompts');
 }
 
+// --- Models & providers: connected providers are listed ---
+{
+  const state = baseState('models', {
+    providers: [
+      { id: 'anthropic', name: 'Anthropic', connected: true, methods: [{ type: 'key' }] },
+      { id: 'mistral', name: 'Mistral', connected: false, methods: [{ type: 'oauth' }] },
+    ],
+  });
+  const { ctrl, settingsBody } = makeController(state);
+  ctrl.renderSettings();
+  const text = bodyText(settingsBody);
+  assert(text.includes('Connected providers'), text);
+  assert(text.includes('Anthropic'), text);
+  assert(!text.includes('Mistral'), text);
+
+  const emptyState = baseState('models', { providers: [{ id: 'openai', name: 'OpenAI', connected: false }] });
+  const empty = makeController(emptyState);
+  empty.ctrl.renderSettings();
+  assert(bodyText(empty.settingsBody).includes('No provider connected'), 'empty provider state missing');
+}
+
 console.log('ok');
 """
 

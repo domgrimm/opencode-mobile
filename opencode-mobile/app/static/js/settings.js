@@ -1672,18 +1672,36 @@
       const readOnlyNonAdmin = state.isAdmin === false;
       const tier = state.accountTier || (state.settings.usage && state.settings.usage.tier) || null;
       const tierUpgrade = tier && typeof tier.upgradeUri === "string" && tier.upgradeUri.startsWith("https://") ? tier.upgradeUri : "";
+      const providers = Array.isArray(sData().providers) ? sData().providers : [];
+      const connected = providers.filter((p) => p && p.connected);
       return [
         loadingNote(),
-        setHeader("Providers"),
+        setHeader("Connected providers"),
         setGroup(
+          ...(connected.length
+            ? connected.map((p) =>
+                h(
+                  "div",
+                  { class: "set-row" },
+                  labelBlock(String(p.name || p.id || "Provider"), null, ""),
+                  h("span", { class: "set-chip allow", text: "Connected" })
+                )
+              )
+            : [
+                h(
+                  "div",
+                  { class: "set-row" },
+                  labelBlock(
+                    "No provider connected",
+                    null,
+                    state.authRequired ? "Connect one to start chatting." : "Connect an API-key or sign-in provider to use its models."
+                  )
+                ),
+              ]),
           h(
             "div",
             { class: "set-row" },
-            labelBlock(
-              state.authRequired ? "No provider connected" : "Providers",
-              null,
-              state.authRequired ? "Connect one to start chatting." : "Connect API-key and sign-in providers to use their models."
-            ),
+            labelBlock("Add or manage providers", null, "Sign in with an API key or OAuth, or run opencode auth login in Terminal."),
             btn("Connect provider", openProvidersModal, { cls: "primary" })
           ),
           tier && tier.name

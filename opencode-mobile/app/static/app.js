@@ -584,6 +584,7 @@
       hideBanner();
       showToast("Connected");
       sendWS({ type: "sync" });
+      if (state.settings.page) sendWS({ type: "settings_get" });
       return;
     }
 
