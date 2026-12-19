@@ -216,7 +216,7 @@ class SettingsRestrictionsTests(unittest.TestCase):
         self.assertIn('setHeader("Models each user can pick")', settings)
         self.assertIn('sendWS({ type: "settings_update", scope: "model_restrictions", patch: { [uid]: next } });', settings)
         self.assertIn("Checked models are selectable for this user.", settings)
-        self.assertIn("sData().models", settings)
+        self.assertIn("Array.isArray(d.models)", settings)
         self.assertIn("...renderModelRestrictions(),", settings)
 
 
