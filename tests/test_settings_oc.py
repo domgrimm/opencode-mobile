@@ -634,6 +634,10 @@ function baseState(page, data, extra = {}) {
   assert(text.includes('Models for Bob'), text);
   assert.strictEqual(switchByLabel(settingsBody, 'GLM 5 (opencode-go)').attributes['aria-checked'], 'true');
   assert.strictEqual(switchByLabel(settingsBody, 'Stub Text (stub)').attributes['aria-checked'], 'false');
+  const bobEffort = findAll(settingsBody, (el) => el.tagName === 'SELECT' && el.attributes['aria-label'] === 'Effort for GLM 5 (opencode-go)')[0];
+  assert(bobEffort, 'effort picker missing');
+  assert('selected' in bobEffort.children.find((o) => o.value === 'high').attributes);
+  assert.strictEqual(switchByLabel(settingsBody, 'Stub Text (stub)').attributes['aria-checked'], 'false');
   switchByLabel(settingsBody, 'Stub Text (stub)').trigger('click');
   assert.strictEqual(switchByLabel(settingsBody, 'Stub Text (stub)').attributes['aria-checked'], 'true');
   buttonByText(settingsBody, 'Save models').trigger('click');
@@ -649,12 +653,18 @@ function baseState(page, data, extra = {}) {
   carolBtn.trigger('click');
   assert(textOf(settingsBody).includes('Models for Carol'));
   assert.strictEqual(switchByLabel(settingsBody, 'GLM 5 (opencode-go)').attributes['aria-checked'], 'false');
+  assert(!findAll(settingsBody, (el) => el.tagName === 'SELECT' && el.attributes['aria-label'] === 'Effort for GLM 5 (opencode-go)')[0], 'effort picker should hide until the model is checked');
   switchByLabel(settingsBody, 'GLM 5 (opencode-go)').trigger('click');
+  const carolEffort = findAll(settingsBody, (el) => el.tagName === 'SELECT' && el.attributes['aria-label'] === 'Effort for GLM 5 (opencode-go)')[0];
+  assert(carolEffort, 'effort picker missing after checking model');
+  assert.deepStrictEqual(carolEffort.children.map((o) => o.value), ['', 'high', 'low']);
+  carolEffort.value = 'low';
+  carolEffort.trigger('change');
   buttonByText(settingsBody, 'Save models').trigger('click');
   assert.deepStrictEqual(sent[sent.length - 1], {
     type: 'settings_update',
     scope: 'model_restrictions',
-    patch: { 'uid-carol': ['opencode-go/glm-5'] },
+    patch: { 'uid-carol': ['opencode-go/glm-5#low'] },
   });
 }
 

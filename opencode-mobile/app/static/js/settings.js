@@ -266,6 +266,7 @@
     const settingsDrafts = {};
     let restrictionUserId = "";
     let restrictionSelection = null;
+    let restrictionEfforts = {};
     // A page builder sets this while it renders to show its bottom sheet.
     let pendingSheet = null;
 
@@ -1302,6 +1303,17 @@
         const startEdit = () => {
           restrictionUserId = u.userId;
           restrictionSelection = Array.from(new Set(entries.map((e) => String(e).split("#")[0])));
+          restrictionEfforts = {};
+          entries.forEach((entry) => {
+            const text = String(entry);
+            const hash = text.indexOf("#");
+            if (hash > 0) {
+              const base = text.slice(0, hash);
+              if (!Object.prototype.hasOwnProperty.call(restrictionEfforts, base)) {
+                restrictionEfforts[base] = text.slice(hash + 1);
+              }
+            }
+          });
           openSheet("restrictions");
         };
         return h(
@@ -1323,7 +1335,6 @@
       if (state.settings.sheet === "restrictions") {
         const target = users.find((u) => u.userId === restrictionUserId);
         const record = restrictions[restrictionUserId] || {};
-        const existingEntries = Array.isArray(record.entries) ? record.entries : [];
         const selected = new Set(Array.isArray(restrictionSelection) ? restrictionSelection : []);
         const toggleModel = (id, on) => {
           if (on) selected.add(id);
@@ -1336,9 +1347,8 @@
           const chosen = Array.isArray(restrictionSelection) ? restrictionSelection : [];
           const next = [];
           Array.from(new Set(chosen)).forEach((base) => {
-            const variants = existingEntries.filter((e) => String(e).split("#")[0] === base && String(e).includes("#"));
-            if (variants.length) next.push(...variants);
-            else next.push(base);
+            const variant = String(restrictionEfforts[base] || "");
+            next.push(variant ? `${base}#${variant}` : base);
           });
           state.settings.sheet = null;
           if (state.settings.data) {
@@ -1355,16 +1365,46 @@
             const id = String(m.id);
             const label = `${m.name || id}${m.provider ? ` (${m.provider})` : ""}`;
             const variants = Array.isArray(m.variants) ? m.variants : [];
-            return toggleRow(label, null, selected.has(id), (on) => toggleModel(id, on), {
-              desc: variants.length > 1 ? `Efforts: ${variants.join(", ")}` : "",
-            });
+            const effortSelect =
+              selected.has(id) && variants.length
+                ? h(
+                    "select",
+                    {
+                      class: "set-select",
+                      "aria-label": `Effort for ${label}`,
+                      "data-restrict-effort": id,
+                      onchange: (e) => {
+                        restrictionEfforts[id] = e.target.value;
+                      },
+                    },
+                    [["", "Any effort"], ...variants.map((v) => [String(v), String(v).charAt(0).toUpperCase() + String(v).slice(1)])].map(
+                      ([value, text]) =>
+                        h("option", {
+                          value,
+                          selected: String(restrictionEfforts[id] || "") === value,
+                          text,
+                        })
+                    )
+                  )
+                : null;
+            return h(
+              "div",
+              { class: "set-row" },
+              labelBlock(label, null, ""),
+              h(
+                "div",
+                { class: "set-row-actions" },
+                effortSelect,
+                switchEl(selected.has(id), label, (next) => toggleModel(id, next))
+              )
+            );
           });
         sheet(
           `Models for ${target ? target.name : restrictionUserId || "user"}`,
           h(
             "div",
             { class: "set-form" },
-            setNote("Checked models are selectable for this user. With none checked they get the default model and effort only."),
+            setNote("Checked models are selectable for this user; each can be restricted to one effort. With none checked they get the default model and effort only."),
             modelRows.length
               ? h("div", { class: "set-group" }, modelRows)
               : setNote("No models available. Connect a provider first."),
