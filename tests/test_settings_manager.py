@@ -26,6 +26,7 @@ from settings_manager import (  # noqa: E402
     load_model_restrictions,
     save_model_restrictions,
 )
+import server  # noqa: E402
 
 
 class FakeOCApi:
@@ -320,6 +321,43 @@ class SettingsManagerTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(SettingsError):
             await self.make().update_addon_options({"ha_mcp": False})
 
+    async def test_settings_state_includes_non_admin_ha_users(self) -> None:
+        self.options.write_text(json.dumps({"allowed_non_admin_users": ["bob"]}), encoding="utf-8")
+        sent: list[dict] = []
+
+        async def send(payload: dict) -> None:
+            sent.append(payload)
+
+        app = {
+            "auth_users_cache": {
+                "users": {
+                    "uid-bob": {"username": "bob", "name": "Bob", "is_active": True, "group_ids": []},
+                    "uid-admin": {"username": "admin", "name": "Admin", "is_active": True, "is_owner": True},
+                    "uid-other": {"username": "other", "name": "Other", "is_active": True, "group_ids": []},
+                },
+                "expires_at": time.monotonic() + 100,
+            }
+        }
+        await server._handle_settings_command(self.make(), send, "settings_get", {}, is_admin=True, app=app)
+        self.assertEqual(sent[-1]["type"], "settings_state")
+        self.assertEqual(
+            sent[-1]["settings"]["ha_users"],
+            [
+                {"userId": "uid-bob", "username": "bob", "name": "Bob", "allowed": True},
+                {"userId": "uid-other", "username": "other", "name": "Other", "allowed": False},
+            ],
+        )
+        self.assertNotIn("ha_users", (await self._settings_for_non_admin()))
+
+    async def _settings_for_non_admin(self) -> dict:
+        sent: list[dict] = []
+
+        async def send(payload: dict) -> None:
+            sent.append(payload)
+
+        await server._handle_settings_command(self.make(), send, "settings_get", {}, is_admin=False)
+        return sent[-1]["settings"]
+
     def test_write_json_atomic_enforces_0600_permissions(self) -> None:
         save_model_restrictions({"u-a": {"name": "a", "entries": ["stub/text#high"]}}, self.restrictions)
         self.assertEqual(stat.S_IMODE(self.restrictions.stat().st_mode), 0o600)
@@ -383,6 +421,10 @@ class SettingsManagerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(snap["stats"], {"totalSessions": 3})
         self.assertEqual(snap["model_restrictions"]["u-alice"]["entries"], ["stub/text#high"])
         self.assertEqual(snap["model_restrictions"]["u-alice"]["invalid"], ["stub/missing#low"])
+        self.assertEqual(
+            snap["models"],
+            [{"id": "stub/text", "name": "text", "provider": "stub", "variants": ["high"]}],
+        )
         self.assertIn("opencode", snap)
         self.assertIn("addon", snap)
         self.assertIn("harness", snap)

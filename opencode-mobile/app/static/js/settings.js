@@ -264,6 +264,8 @@
     const setVoiceLangPreference = (lang) => voice.setLang(lang);
 
     const settingsDrafts = {};
+    let restrictionUserId = "";
+    let restrictionSelection = null;
     // A page builder sets this while it renders to show its bottom sheet.
     let pendingSheet = null;
 
@@ -1250,47 +1252,136 @@
     }
 
     function renderModelRestrictions() {
+      const d = sData();
       const restrictions =
-        sData().model_restrictions && typeof sData().model_restrictions === "object"
-          ? sData().model_restrictions
+        d.model_restrictions && typeof d.model_restrictions === "object"
+          ? d.model_restrictions
           : {};
-      const rows = [];
-      Object.keys(restrictions).forEach((userId) => {
-        const info = restrictions[userId] || {};
-        const entries = Array.isArray(info.entries) ? info.entries : [];
-        const draftKey = "restrict-" + userId;
-        const save = () => {
-          const lines = takeDraft(draftKey, entries.join("\n"))
-            .split(/\r?\n/)
-            .map((x) => x.trim())
-            .filter(Boolean);
-          sendWS({ type: "settings_update", scope: "model_restrictions", patch: { [userId]: lines } });
-          if (state.settings.data) {
-            state.settings.data.model_restrictions = Object.assign({}, restrictions, {
-              [userId]: Object.assign({}, info, { entries: lines }),
-            });
-          }
-          renderSettings();
-        };
-        rows.push(
-          h(
-            "div",
-            { class: "set-row set-field" },
-            fieldLabel(draftKey, info.name || userId),
-            draftInput(draftKey, {
-              multiline: true,
-              initial: entries.join("\n"),
-              placeholder: "provider/model#high\nprovider/model",
-            }),
-            h("div", { class: "set-inline-end" }, btn("Save", save))
-          )
+      const models = Array.isArray(d.models) ? d.models : [];
+      const haUsers = Array.isArray(d.ha_users) ? d.ha_users : [];
+      const addon = d.addon && typeof d.addon === "object" ? d.addon : {};
+      const allowedEntries = Array.isArray(addon.allowed_non_admin_users)
+        ? addon.allowed_non_admin_users.map((x) => String(x).trim()).filter(Boolean)
+        : [];
+      const users = [];
+      const seen = new Set();
+      const addUser = (userId, name, subtitle) => {
+        const uid = String(userId || "").trim();
+        if (!uid || seen.has(uid)) return;
+        seen.add(uid);
+        users.push({ userId: uid, name: String(name || uid), subtitle: String(subtitle || "") });
+      };
+      haUsers.forEach((u) => {
+        if (!u || typeof u !== "object") return;
+        const uid = String(u.userId || "").trim();
+        if (!uid) return;
+        if (!u.allowed && !Object.prototype.hasOwnProperty.call(restrictions, uid)) return;
+        addUser(
+          uid,
+          u.name || u.username || uid,
+          [u.username ? "@" + u.username : "", u.allowed ? "" : "Not in allowed_non_admin_users"].filter(Boolean).join(" · ")
         );
       });
-      if (!rows.length) rows.push(h("div", { class: "set-row set-empty", text: "No non-admin users configured." }));
+      allowedEntries.forEach((entry) => {
+        if (haUsers.some((u) => u && (String(u.userId || "") === entry || String(u.username || "") === entry))) return;
+        if (haUsers.length === 0) addUser(entry, entry, "Configured user");
+      });
+      Object.keys(restrictions).forEach((uid) => {
+        if (seen.has(uid)) return;
+        const info = restrictions[uid] || {};
+        addUser(uid, info.name || uid, "Saved restrictions");
+      });
+
+      const rows = users.map((u) => {
+        const info = restrictions[u.userId] || {};
+        const entries = Array.isArray(info.entries) ? info.entries : [];
+        const invalid = Array.isArray(info.invalid) ? info.invalid : [];
+        const summary = entries.length
+          ? `${entries.length} model${entries.length === 1 ? "" : "s"} allowed` + (invalid.length ? ` · ${invalid.length} unavailable` : "")
+          : "Default model only";
+        const startEdit = () => {
+          restrictionUserId = u.userId;
+          restrictionSelection = Array.from(new Set(entries.map((e) => String(e).split("#")[0])));
+          openSheet("restrictions");
+        };
+        return h(
+          "div",
+          { class: "set-row" },
+          labelBlock(u.name, null, [u.subtitle, summary].filter(Boolean).join(" · ")),
+          btn("Choose models", startEdit, { cls: "compact" })
+        );
+      });
+      if (!rows.length) {
+        rows.push(
+          h("div", {
+            class: "set-row set-empty",
+            text: "No non-admin users found yet. Add a user under allowed_non_admin_users in the add-on configuration, then reopen Settings.",
+          })
+        );
+      }
+
+      if (state.settings.sheet === "restrictions") {
+        const target = users.find((u) => u.userId === restrictionUserId);
+        const record = restrictions[restrictionUserId] || {};
+        const existingEntries = Array.isArray(record.entries) ? record.entries : [];
+        const selected = new Set(Array.isArray(restrictionSelection) ? restrictionSelection : []);
+        const toggleModel = (id, on) => {
+          if (on) selected.add(id);
+          else selected.delete(id);
+          restrictionSelection = Array.from(selected);
+          renderSettings();
+        };
+        const saveSelection = () => {
+          const uid = restrictionUserId;
+          const chosen = Array.isArray(restrictionSelection) ? restrictionSelection : [];
+          const next = [];
+          Array.from(new Set(chosen)).forEach((base) => {
+            const variants = existingEntries.filter((e) => String(e).split("#")[0] === base && String(e).includes("#"));
+            if (variants.length) next.push(...variants);
+            else next.push(base);
+          });
+          state.settings.sheet = null;
+          if (state.settings.data) {
+            state.settings.data.model_restrictions = Object.assign({}, restrictions, {
+              [uid]: Object.assign({}, record, { entries: next, invalid: [] }),
+            });
+          }
+          sendWS({ type: "settings_update", scope: "model_restrictions", patch: { [uid]: next } });
+          renderSettings();
+        };
+        const modelRows = models
+          .filter((m) => m && m.id)
+          .map((m) => {
+            const id = String(m.id);
+            const label = `${m.name || id}${m.provider ? ` (${m.provider})` : ""}`;
+            const variants = Array.isArray(m.variants) ? m.variants : [];
+            return toggleRow(label, null, selected.has(id), (on) => toggleModel(id, on), {
+              desc: variants.length > 1 ? `Efforts: ${variants.join(", ")}` : "",
+            });
+          });
+        sheet(
+          `Models for ${target ? target.name : restrictionUserId || "user"}`,
+          h(
+            "div",
+            { class: "set-form" },
+            setNote("Checked models are selectable for this user. With none checked they get the default model and effort only."),
+            modelRows.length
+              ? h("div", { class: "set-group" }, modelRows)
+              : setNote("No models available. Connect a provider first."),
+            h(
+              "div",
+              { class: "set-actions set-actions-tight" },
+              btn("Save models", saveSelection, { cls: "primary" }),
+              btn("Cancel", closeSheet)
+            )
+          )
+        );
+      }
+
       return [
         setHeader("Models each user can pick"),
         setGroup(rows),
-        setNote("One entry per line: provider/model or provider/model#effort. A user with no entries gets the default model and effort only."),
+        setNote("Select which models each non-admin user can pick. Anyone with no models selected gets the default model and effort only."),
       ];
     }
 

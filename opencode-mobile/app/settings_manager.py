@@ -1233,6 +1233,7 @@ class SettingsManager:
             errors["opencode"] = str(exc)[:500]
             opencode = {}
         catalog: dict[str, set[str]] | None = None
+        catalog_models: list[dict[str, Any]] = []
         if isinstance(models, list):
             catalog = {}
             for m in models:
@@ -1247,7 +1248,17 @@ class SettingsManager:
                     for v in m.get("variants") or []
                     if isinstance(v, dict) and v.get("id")
                 }
-                catalog[f"{pid}/{mid}"] = variants
+                base = f"{pid}/{mid}"
+                catalog[base] = variants
+                catalog_models.append(
+                    {
+                        "id": base,
+                        "name": str(m.get("name") or mid),
+                        "provider": pid,
+                        "variants": sorted(variants),
+                    }
+                )
+        catalog_models.sort(key=lambda x: (x["provider"], x["name"].lower(), x["id"]))
         try:
             restrictions = self.model_restrictions(catalog)
         except Exception as exc:
@@ -1264,6 +1275,7 @@ class SettingsManager:
             "apps": apps,
             "harness": self.harness(),
             "model_restrictions": restrictions,
+            "models": catalog_models,
             "custom_providers": custom_providers,
             "version": version,
             "mcp": mcp,

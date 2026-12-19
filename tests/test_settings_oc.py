@@ -606,6 +606,58 @@ function baseState(page, data, extra = {}) {
   assert(bodyText(empty.settingsBody).includes('No usage data available.'), 'usage text missing');
 }
 
+// --- Users & access: per-user model selection for non-admin users ---
+{
+  const state = baseState('users', {
+    addon: { available: true, allowed_non_admin_users: ['bob', 'carol'] },
+    ha_users: [
+      { userId: 'uid-bob', username: 'bob', name: 'Bob', allowed: true },
+      { userId: 'uid-carol', username: 'carol', name: 'Carol', allowed: true },
+    ],
+    models: [
+      { id: 'opencode-go/glm-5', name: 'GLM 5', provider: 'opencode-go', variants: ['high', 'low'] },
+      { id: 'stub/text', name: 'Stub Text', provider: 'stub', variants: [] },
+    ],
+    model_restrictions: { 'uid-bob': { name: 'Bob', entries: ['opencode-go/glm-5#high'] } },
+  });
+  const { ctrl, sent, settingsBody } = makeController(state);
+  ctrl.openSettings('users');
+  let text = bodyText(settingsBody);
+  for (const needle of ['Models each user can pick', 'Bob', 'Carol', '1 model allowed', 'Default model only', 'Choose models']) {
+    assert(text.includes(needle), needle + ' missing: ' + text);
+  }
+  assert.strictEqual(sent[sent.length - 1].type, 'settings_get');
+  // Bob already has a model; open the picker, add Stub Text and save.
+  buttonByText(settingsBody, 'Choose models').trigger('click');
+  assert.strictEqual(state.settings.sheet, 'restrictions');
+  text = bodyText(settingsBody);
+  assert(text.includes('Models for Bob'), text);
+  assert.strictEqual(switchByLabel(settingsBody, 'GLM 5 (opencode-go)').attributes['aria-checked'], 'true');
+  assert.strictEqual(switchByLabel(settingsBody, 'Stub Text (stub)').attributes['aria-checked'], 'false');
+  switchByLabel(settingsBody, 'Stub Text (stub)').trigger('click');
+  assert.strictEqual(switchByLabel(settingsBody, 'Stub Text (stub)').attributes['aria-checked'], 'true');
+  buttonByText(settingsBody, 'Save models').trigger('click');
+  assert.deepStrictEqual(sent[sent.length - 1], {
+    type: 'settings_update',
+    scope: 'model_restrictions',
+    patch: { 'uid-bob': ['opencode-go/glm-5#high', 'stub/text'] },
+  });
+  assert.strictEqual(state.settings.sheet, null);
+
+  // Carol has no record yet; choose a model for her.
+  const carolBtn = findAll(settingsBody, (el) => el.tagName === 'BUTTON' && textOf(el).trim() === 'Choose models')[1];
+  carolBtn.trigger('click');
+  assert(textOf(settingsBody).includes('Models for Carol'));
+  assert.strictEqual(switchByLabel(settingsBody, 'GLM 5 (opencode-go)').attributes['aria-checked'], 'false');
+  switchByLabel(settingsBody, 'GLM 5 (opencode-go)').trigger('click');
+  buttonByText(settingsBody, 'Save models').trigger('click');
+  assert.deepStrictEqual(sent[sent.length - 1], {
+    type: 'settings_update',
+    scope: 'model_restrictions',
+    patch: { 'uid-carol': ['opencode-go/glm-5'] },
+  });
+}
+
 console.log('ok');
 """
 

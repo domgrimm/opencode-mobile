@@ -947,6 +947,7 @@ def create_app(
                         get_user_sid=_get_user_sid,
                         set_user_sid=_set_user_sid,
                         set_visible=_set_visible,
+                        app=app,
                     )
                 elif msg.type == WSMsgType.ERROR:
                     logger.warning("WebSocket closed with error: %s", ws.exception())
@@ -1174,6 +1175,7 @@ async def _dispatch_ws_command(
     get_user_sid: Any = None,
     set_user_sid: Any = None,
     set_visible: Any = None,
+    app: web.Application | None = None,
 ) -> None:
     cmd = data.get("type")
     per_user = bool((per_user_state or {}).get("active"))
@@ -1209,6 +1211,7 @@ async def _dispatch_ws_command(
                 is_admin=is_admin,
                 login_mgr=login_mgr,
                 client=client,
+                app=app,
             )
             return
         if cmd == "set_visible":
@@ -1826,6 +1829,7 @@ async def _handle_settings_command(
     is_admin: bool = True,
     login_mgr: Any = None,
     client: Any = None,
+    app: web.Application | None = None,
 ) -> None:
     """Settings screen commands. Results always end with a fresh `settings_state`."""
     message = ""
@@ -1882,6 +1886,31 @@ async def _handle_settings_command(
             }
         )
     settings = await mgr.snapshot()
+    if is_admin and app is not None and hasattr(app, "get"):
+        try:
+            users = await _get_ha_auth_users(app)
+        except Exception:
+            users = None
+        if isinstance(users, dict):
+            allowed_entries = _allowed_non_admin_entries(mgr)
+            ha_users: list[dict[str, Any]] = []
+            for uid, user in users.items():
+                if not isinstance(user, dict) or _user_dict_is_admin(user):
+                    continue
+                if user.get("system_generated") or user.get("is_active") is False:
+                    continue
+                username = str(user.get("username") or "").strip()
+                allowed = uid in allowed_entries or (bool(username) and username in allowed_entries)
+                ha_users.append(
+                    {
+                        "userId": str(uid),
+                        "username": username,
+                        "name": str(user.get("name") or username or uid),
+                        "allowed": bool(allowed),
+                    }
+                )
+            ha_users.sort(key=lambda u: (not u["allowed"], u["name"].lower()))
+            settings["ha_users"] = ha_users
     if login_mgr is not None:
         if hasattr(login_mgr, "refresh_providers"):
             settings["providers"] = await login_mgr.refresh_providers()
