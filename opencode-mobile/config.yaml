@@ -1,7 +1,7 @@
 name: OpenCode HA
-version: "1.0.0"
+version: "1.0.1"
 slug: opencode_mobile
-stage: experimental
+stage: stable
 url: "https://github.com/domgrimm/opencode-mobile"
 image: "ghcr.io/domgrimm/opencode-mobile-{arch}"
 description: "Mobile-first native chat Web UI for OpenCode in Home Assistant Ingress, with an optional Terminal tab."

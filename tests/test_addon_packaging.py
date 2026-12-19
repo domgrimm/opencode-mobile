@@ -25,7 +25,7 @@ class TestAddonPackaging(unittest.TestCase):
         cfg = yaml.safe_load((ADDON / "config.yaml").read_text(encoding="utf-8"))
         self.assertEqual(cfg["name"], "OpenCode HA")
         self.assertEqual(cfg["slug"], "opencode_mobile")
-        self.assertEqual(cfg["stage"], "experimental")
+        self.assertEqual(cfg["stage"], "stable")
         self.assertEqual(cfg["url"], "https://github.com/domgrimm/opencode-mobile")
         self.assertEqual(cfg["panel_title"], "OpenCode HA")
         self.assertEqual(cfg["panel_icon"], "mdi:message-processing")
