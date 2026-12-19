@@ -103,6 +103,7 @@ class ProvidersModalTests(unittest.TestCase):
         self.assertIn("els.loginCodeInput.type = \"password\";", app)
         self.assertIn('els.loginStepPasteLabel.textContent = "2. Paste redirect URL or code";', app)
         self.assertIn('els.loginOpenLink.href = state.login.url;', app)
+        self.assertIn("if (upd.methodType) state.login.methodType = upd.methodType;", app)
 
     def test_sign_in_wording_explains_browser_handoff(self) -> None:
         html = read(INDEX)

@@ -550,6 +550,7 @@
     const st = String(upd.state || upd.status || "");
     if (upd.providerId) state.login.providerId = upd.providerId;
     if (upd.methodId) state.login.methodId = upd.methodId;
+    if (upd.methodType) state.login.methodType = upd.methodType;
     if (upd.attemptId) state.login.attemptId = upd.attemptId;
 
     if (st === "success") {
