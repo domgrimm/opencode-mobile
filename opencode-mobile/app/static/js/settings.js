@@ -2387,6 +2387,32 @@
       });
     }
 
+    function statsSummaryRows(stats) {
+      const s = stats && typeof stats === "object" ? stats : null;
+      if (!s) return [];
+      const rows = [];
+      if (typeof s.sessions === "number") rows.push(valueRow("Sessions", s.sessions.toLocaleString()));
+      if (typeof s.prompts === "number") rows.push(valueRow("Prompts", s.prompts.toLocaleString()));
+      if (typeof s.steps === "number") rows.push(valueRow("Steps", s.steps.toLocaleString()));
+      const toks = s.tokens && typeof s.tokens === "object" ? s.tokens : {};
+      const cache = toks.cache && typeof toks.cache === "object" ? toks.cache : {};
+      const input = Number(toks.input || 0);
+      const output = Number(toks.output || 0);
+      const reasoning = Number(toks.reasoning || 0);
+      const cacheRead = Number(cache.read || 0);
+      const cacheWrite = Number(cache.write || 0);
+      const total = input + output + reasoning + cacheRead + cacheWrite;
+      if (total > 0) {
+        rows.push(
+          valueRow("Tokens", total.toLocaleString(), null, `input ${input.toLocaleString()} · output ${output.toLocaleString()} · reasoning ${reasoning.toLocaleString()}${cacheRead + cacheWrite > 0 ? ` · cache ${(cacheRead + cacheWrite).toLocaleString()}` : ""}`)
+        );
+      }
+      if (typeof s.cost === "number") rows.push(valueRow("Cost", `$${s.cost.toFixed(4)}`));
+      if (typeof s.activeDays === "number") rows.push(valueRow("Active days", s.activeDays.toLocaleString()));
+      if (typeof s.streak === "number") rows.push(valueRow("Streak", `${s.streak} ${s.streak === 1 ? "day" : "days"}`));
+      return rows;
+    }
+
     function renderSettingsUsage() {
       const d = sData();
       const errors = d.errors || {};
@@ -2428,7 +2454,7 @@
       state.settings.usageProvider = selectedId || null;
       const selected = selectedId ? byId.get(selectedId) : null;
       const snapshotUsageRows = snapshotRows(d.usage || {});
-      const snapshotStatsRows = snapshotRows(d.stats || {});
+      const snapshotStatsRows = statsSummaryRows(d.stats || {});
 
       const usageRows = [];
       if (selected) {
@@ -2494,11 +2520,12 @@
         modelRows.length ? setGroup(modelRows) : null,
         sessionRows.length ? setHeader("This session") : null,
         sessionRows.length ? setGroup(sessionRows) : null,
-        setHeader("Statistics"),
+        setHeader("Statistics", { label: "Refresh", onClick: () => sendWS({ type: "settings_get" }) }),
+        setNote("Across all chats and providers."),
         setGroup(
           snapshotStatsRows.length
             ? snapshotStatsRows
-            : h("div", { class: "set-row set-empty", text: errors.stats ? "Could not load statistics." : "No statistics available." })
+            : h("div", { class: "set-row set-empty", text: errors.stats ? "Could not load statistics." : "No statistics available yet." })
         ),
         errors.stats ? setNote(errors.stats, "error") : null,
       ];

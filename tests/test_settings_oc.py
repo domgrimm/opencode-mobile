@@ -397,9 +397,10 @@ function baseState(page, data, extra = {}) {
   const { ctrl, settingsBody } = makeController(state);
   ctrl.renderSettings();
   let text = bodyText(settingsBody);
-  for (const needle of ['rolling', 'percent', '25', 'sessions', '2', 'prompts', '3', 'cost', '1.5']) {
-    assert(text.includes(needle), needle);
+  for (const needle of ['rolling', 'percent', '25', 'Sessions', 'Prompts', 'Cost', '$1.5000', 'Across all chats and providers.']) {
+    assert(text.includes(needle), needle + ': ' + text);
   }
+  assert(!text.includes('range · from'), 'raw stats range should not render: ' + text);
   for (const removed of ['Remote control', 'Terminal colour scheme', 'colorScheme']) {
     assert(!text.includes(removed), removed);
   }
