@@ -217,18 +217,18 @@ class SettingsRestrictionsTests(unittest.TestCase):
     def test_model_restrictions_section_and_save_command(self) -> None:
         settings = read(SETTINGS_JS)
         self.assertIn("function renderModelRestrictions()", settings)
-        self.assertIn('setHeader("Model and effort restrictions", "model_restrictions")', settings)
+        self.assertIn('setHeader("Models each user can pick")', settings)
         self.assertIn('sendWS({ type: "settings_update", scope: "model_restrictions", patch: { [userId]: lines } });', settings)
         self.assertIn("A user with no entries gets the default model and effort only.", settings)
         self.assertIn("sData().model_restrictions", settings)
-        self.assertIn("...(readOnlyNonAdmin ? [] : renderModelRestrictions())", settings)
+        self.assertIn("...renderModelRestrictions(),", settings)
 
 
 class CustomProvidersTests(unittest.TestCase):
     def test_custom_providers_section_and_save_command(self) -> None:
         settings = read(SETTINGS_JS)
         self.assertIn("function renderCustomProviders()", settings)
-        self.assertIn('setHeader("Custom providers", "providers")', settings)
+        self.assertIn('setHeader("Custom providers", { label: "New provider"', settings)
         self.assertIn('sendWS({ type: "settings_update", scope: "custom_providers", patch });', settings)
         self.assertIn("leave blank to keep the current key", settings)
         self.assertIn("key set", settings)
@@ -242,7 +242,7 @@ class HaDiagnosticsTests(unittest.TestCase):
         settings = read(SETTINGS_JS)
         for needle in (
             "function renderHaDiagnostics()",
-            'setHeader("Home Assistant diagnostics", "read-only · zero tokens")',
+            'setHeader("Run a check")',
             'btn("Check configuration", () => settingsAction("ha_check")',
             'btn("Show recent errors", () => settingsAction("ha_log")',
             'btn("List unavailable entities", () => settingsAction("ha_unavailable")',
@@ -259,7 +259,7 @@ class HomeStatusTests(unittest.TestCase):
         settings = read(SETTINGS_JS)
         for needle in (
             "function renderHomeStatus()",
-            'setHeader("Home status", "read-only · zero tokens")',
+            'setHeader("Home status", { label: "Refresh"',
             "sData().home_status",
             '"Unavailable entities"',
             '"Low battery"',
@@ -282,13 +282,13 @@ class BackupsTests(unittest.TestCase):
         settings = read(SETTINGS_JS)
         for needle in (
             "function renderBackups()",
-            'setHeader("Backups", "Supervisor /backups")',
+            'setHeader("Backups")',
             "sData().backups",
             '"No Home Assistant backups yet."',
             'btn("Create full backup", () => settingsAction("backup_create", {}), { busy: isBusy("backup_create") })',
             "Backups are restored from Home Assistant itself",
             "function formatBackupSize(bytes)",
-            "...renderBackups(),",
+            "...renderBackups()",
         ):
             self.assertIn(needle, settings)
 
@@ -300,8 +300,9 @@ class ScheduledPromptsTests(unittest.TestCase):
         server = read(SERVER)
         for needle in (
             "function renderAutomations()",
-            'setHeader("Scheduled prompts", "OpenCode automations")',
-            "...renderAutomations(),",
+            'setHeader("Scheduled prompts", { label: "Refresh"',
+            "...renderAutomations()",
+            '"New scheduled prompt"',
             'sendWS({ type: "automations_list" })',
             '"automation_create"',
             '"automation_update"',
@@ -330,41 +331,48 @@ class ScheduledPromptsTests(unittest.TestCase):
 
 
 class SettingsNavigationTests(unittest.TestCase):
-    def test_settings_menu_links_and_subpages(self) -> None:
+    def test_settings_pages_are_named_for_tasks(self) -> None:
         settings = read(SETTINGS_JS)
         for needle in (
             'models: "Models & providers"',
-            'home: "Home Assistant"',
-            'addon: "Add-on options"',
+            'permissions: "Permissions & safety"',
+            'rules: "Custom rules"',
+            'tools: "Tools & extensions"',
+            'automations: "Scheduled prompts"',
+            'health: "Home health"',
+            'backups: "Backups"',
+            'notifications: "Notifications"',
+            'appearance: "Appearance"',
+            'voice: "Voice dictation"',
+            'usage: "Usage & plan"',
+            'users: "Users & access"',
+            'storage: "Saved chats"',
+            'updates: "Updates & restart"',
             "models: renderSettingsModels,",
-            "home: renderSettingsHome,",
-            "addon: renderSettingsAddon,",
-            'if (page === "home" && state.isAdmin !== false)',
-            'setHeader("Settings")',
-            'linkRow("Models & providers", opencode.model || "OpenCode default", "models")',
-            'linkRow("Permissions & safety", `${(opencode.permissions || []).length} rules`, "permissions")',
-            'linkRow("Home Assistant", "Status · diagnostics · backups", "home")',
-            'linkRow("Integrations", integrations ? `${integrations} configured` : "None", "integrations")',
-            'linkRow("Add-on options", addon.execution_mode || "default", "addon")',
-            'linkRow("Account & system", accountSummary, "account")',
-            "function renderSettingsModels()",
-            "function renderSettingsHome()",
-            "function renderSettingsAddon()",
+            "health: renderSettingsHealth,",
+            "users: renderSettingsUsers,",
+            'const PAGE_PARENT = { rules: "permissions" };',
+            'const ADMIN_PAGES = new Set(["automations", "health", "backups", "users"]);',
+            'if ((page === "automations" || page === "index") && isAdminUser())',
             "...(readOnlyNonAdmin ? [] : renderCustomProviders())",
-            "...(readOnlyNonAdmin ? [] : renderModelRestrictions())",
+            "...renderModelRestrictions(),",
             "...renderHomeStatus(),",
             "...renderHaDiagnostics(),",
-            "...renderBackups(),",
-            "...renderAutomations(),",
-            'setHeader("Home Assistant add-on", "options.json")',
-            "Add-on configuration is managed by a Home Assistant administrator",
+            "...renderBackups()",
+            "...renderAutomations()",
+            "Change these in Home Assistant: Settings → Apps → OpenCode HA → Configuration.",
         ):
             self.assertIn(needle, settings)
+        # Retired catch-all pages are gone, but their old names still open the right place.
+        for removed in ('addon: "Add-on options"', 'account: "Account & system"', 'integrations: "Integrations"'):
+            self.assertNotIn(removed, settings)
+        for alias in ('home: "health"', 'addon: "permissions"', 'account: "index"', 'integrations: "tools"', 'apps: "tools"'):
+            self.assertIn(alias, settings)
 
-    def test_settings_index_is_a_menu_not_inline_sections(self) -> None:
+    def test_settings_home_lists_groups_not_inline_sections(self) -> None:
         settings = read(SETTINGS_JS)
         start = settings.index("function renderSettingsIndex() {")
-        end = settings.index("function renderSettingsModels() {")
+        end = settings.index("function contextRow(pct) {")
         index = settings[start:end]
         for needle in (
             "renderCustomProviders()",
@@ -373,18 +381,14 @@ class SettingsNavigationTests(unittest.TestCase):
             "renderHomeStatus()",
             "renderHaDiagnostics()",
             "renderBackups()",
-            'setHeader("OpenCode defaults"',
-            'setHeader("Home Assistant add-on"',
         ):
             self.assertNotIn(needle, index)
-        self.assertIn('setHeader("This chat"', index)
-        self.assertIn('setHeader("Settings")', index)
-        self.assertIn('linkRow("Models & providers"', index)
-        self.assertIn('linkRow("Permissions & safety"', index)
-        self.assertIn('linkRow("Home Assistant"', index)
-        self.assertIn('linkRow("Integrations"', index)
-        self.assertIn('linkRow("Add-on options"', index)
-        self.assertIn('linkRow("Account & system"', index)
+        self.assertIn('setHeader("This chat")', index)
+        self.assertIn("visibleGroups().map((g) => [setHeader(g.title), setGroup(g.items.map(navRow))])", index)
+        self.assertIn('searchInput("index")', index)
+        self.assertIn("searchMatches(query)", index)
+        for group in ('title: "OpenCode"', 'title: "Home Assistant"', 'title: "On this device"', 'title: "System"'):
+            self.assertIn(group, settings)
 
 
 class DesktopUiTests(unittest.TestCase):

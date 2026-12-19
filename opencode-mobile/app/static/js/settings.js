@@ -9,20 +9,87 @@
     index: "Settings",
     session: "This chat",
     models: "Models & providers",
-    permissions: "Permissions",
-    integrations: "Integrations",
-    apps: "Connected apps",
-    home: "Home Assistant",
-    addon: "Add-on options",
-    account: "Account & system",
+    permissions: "Permissions & safety",
+    rules: "Custom rules",
+    tools: "Tools & extensions",
+    automations: "Scheduled prompts",
+    health: "Home health",
+    backups: "Backups",
+    notifications: "Notifications",
+    appearance: "Appearance",
+    voice: "Voice dictation",
+    usage: "Usage & plan",
+    users: "Users & access",
+    storage: "Saved chats",
+    updates: "Updates & restart",
   };
+
+  // Sub-pages go back to their parent instead of the Settings home.
+  const PAGE_PARENT = { rules: "permissions" };
+
+  // Page names from earlier releases still open the right place.
+  const PAGE_ALIASES = {
+    home: "health",
+    addon: "permissions",
+    account: "index",
+    integrations: "tools",
+    apps: "tools",
+  };
+
+  // Pages that need a Home Assistant administrator.
+  const ADMIN_PAGES = new Set(["automations", "health", "backups", "users"]);
+
+  // The Settings home and the desktop sidebar list these groups in this order.
+  // Keywords (including config keys) make each page findable from search.
+  const NAV_GROUPS = [
+    {
+      title: "OpenCode",
+      items: [
+        { page: "models", icon: "chip", tone: "accent", keywords: "provider connect sign in api key custom ollama lm studio vllm default model plan subscription" },
+        { page: "permissions", icon: "shield", tone: "warning", keywords: "mode new chats execution_mode ask first accept edits auto plan shortcuts presets rules allow ask deny safety hooks enable_safety_hooks backup yaml auto_backup_before_edit working folder directory working_directory allow_full_auto" },
+        { page: "tools", icon: "plug", tone: "accent", keywords: "mcp servers ha_mcp home assistant apps allowed_apps esphome node-red plugins skills commands harness extensions integrations" },
+        { page: "automations", icon: "clock", tone: "accent", keywords: "scheduled prompts automations cron schedule interval recurring" },
+      ],
+    },
+    {
+      title: "Home Assistant",
+      items: [
+        { page: "health", icon: "pulse", tone: "success", keywords: "home status unavailable entities low battery errors logs diagnostics check configuration" },
+        { page: "backups", icon: "archive", tone: "success", keywords: "backup supervisor restore" },
+        { page: "notifications", icon: "bell", tone: "success", keywords: "notify notify_services notify_service devices companion app phone finished failed approval attention away notify_on_finish notify_on_failure notify_on_attention notify_only_when_away title notify_title test" },
+      ],
+    },
+    {
+      title: "On this device",
+      items: [
+        { page: "appearance", icon: "sun", tone: "muted", keywords: "theme dark light system minimal default colours colors look" },
+        { page: "voice", icon: "mic", tone: "muted", keywords: "voice dictation microphone mic speech language agy_voice_input agy_voice_lang" },
+      ],
+    },
+    {
+      title: "System",
+      items: [
+        { page: "usage", icon: "gauge", tone: "muted", keywords: "usage quota limits remaining statistics stats cost tokens plan" },
+        { page: "users", icon: "users", tone: "muted", keywords: "users access non-admin allowed_non_admin_users per_user_chats separate chats restrictions model_restrictions effort terminal enable_terminal_tab" },
+        { page: "storage", icon: "db", tone: "muted", keywords: "saved chats conversations compact delete clean storage disk" },
+        { page: "updates", icon: "refresh", tone: "muted", keywords: "update upgrade version opencode_auto_update release notes changelog restart add-on" },
+      ],
+    },
+  ];
+  const SESSION_KEYWORDS = "this chat model effort thought_level mode context window current";
 
   const MODE_DESCRIPTIONS = {
     default: "Asks before every file edit and command.",
-    "accept-edits": "Approves workspace file edits; still asks before commands and MCP calls.",
-    auto: "Approves edits and runs commands without asking.",
-    plan: "Reads only and proposes a plan before changing anything.",
+    "accept-edits": "Edits workspace files without asking. Still asks before commands and MCP calls.",
+    auto: "Edits files and runs commands without asking.",
+    plan: "Only reads, then proposes a plan before changing anything.",
   };
+  const NEW_CHAT_MODES = [
+    { value: "default", name: "Ask first" },
+    { value: "accept-edits", name: "Accept edits" },
+    { value: "auto", name: "Auto" },
+    { value: "plan", name: "Plan" },
+  ];
 
   const PERMISSION_ACTIONS = [
     "read",
@@ -41,24 +108,41 @@
     "opencode_list_mcp_resources",
     "opencode_read_mcp_resource",
   ];
+  const ACTION_LABELS = {
+    read: "Read a file",
+    edit: "Edit a file",
+    shell: "Run a command",
+    glob: "Find files",
+    grep: "Search file contents",
+    webfetch: "Fetch a web page",
+    websearch: "Search the web",
+    skill: "Use a skill",
+    subagent: "Start a subagent",
+    question: "Ask you a question",
+    external_directory: "Use a folder outside the workspace",
+    ha_api: "Call the Home Assistant API",
+    ha_supervisor: "Call the Supervisor API",
+    opencode_list_mcp_resources: "List MCP resources",
+    opencode_read_mcp_resource: "Read an MCP resource",
+  };
   const PERMISSION_EFFECTS = ["allow", "ask", "deny"];
   const PERMISSION_PRESETS = [
     {
       id: "read_ha",
-      label: "Read files in workspace",
-      desc: "Read YAML, logs, and config in /homeassistant without asking.",
+      label: "Read workspace files",
+      desc: "YAML, logs and config in /homeassistant.",
       rules: [{ action: "read", resource: "/homeassistant/*", effect: "allow" }],
     },
     {
       id: "write_ha",
-      label: "Edit files in workspace",
-      desc: "Create and edit files in /homeassistant (YAML backups still run).",
+      label: "Edit workspace files",
+      desc: "Create and edit files in /homeassistant. YAML backups still run first.",
       rules: [{ action: "edit", resource: "/homeassistant/*", effect: "allow" }],
     },
     {
       id: "ha_read",
-      label: "Read-only Home Assistant queries",
-      desc: "Check states, logs, templates, dashboards, and config (ha_api / ha-api / ha).",
+      label: "Look up Home Assistant",
+      desc: "Check states, logs, templates, dashboards and config.",
       rules: [
         { action: "ha_api", resource: "GET /api/*", effect: "allow" },
         { action: "shell", resource: "ha-api states *", effect: "allow" },
@@ -75,8 +159,8 @@
     },
     {
       id: "ha_control",
-      label: "Device control & reloads",
-      desc: "Toggle entities, call HA services, and hot-reload YAML (ha-api).",
+      label: "Control devices & reload",
+      desc: "Toggle entities, call services and reload YAML.",
       rules: [
         { action: "ha_api", resource: "POST /api/*", effect: "allow" },
         { action: "shell", resource: "ha-api toggle *", effect: "allow" },
@@ -87,8 +171,8 @@
     },
     {
       id: "shell_read",
-      label: "Read-only shell inspection",
-      desc: "List files, search YAML, and lint syntax (ls, cat, head, tail, grep, rg, yamllint).",
+      label: "Read-only shell commands",
+      desc: "ls, cat, head, tail, grep, rg and yamllint.",
       rules: [
         { action: "shell", resource: "ls *", effect: "allow" },
         { action: "shell", resource: "cat *", effect: "allow" },
@@ -102,13 +186,38 @@
     {
       id: "ha_mcp",
       label: "Home Assistant MCP tools",
-      desc: "List and read Home Assistant MCP resources without asking.",
+      desc: "List and read Home Assistant MCP resources.",
       rules: [
         { action: "opencode_list_mcp_resources", resource: "home-assistant/*", effect: "allow" },
         { action: "opencode_read_mcp_resource", resource: "home-assistant/*", effect: "allow" },
       ],
     },
   ];
+
+  const SVG_OPEN =
+    '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">';
+  const ICONS = {
+    chat: '<path d="M4 5h16v11H8l-4 4z"/>',
+    chip: '<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/>',
+    shield: '<path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/>',
+    plug: '<path d="M9 2v6M15 2v6M6 8h12v4a6 6 0 0 1-12 0zM12 18v4"/>',
+    clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+    pulse: '<path d="M3 11l9-7 9 7v9H3z"/><path d="M7 15h3l1.5-2 2 4 1.5-2h2"/>',
+    archive: '<rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v10h14V9M10 13h4"/>',
+    bell: '<path d="M6 16v-5a6 6 0 0 1 12 0v5l2 2H4zM10 21h4"/>',
+    sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.5 1.5M17.5 17.5L19 19M5 19l1.5-1.5M17.5 6.5L19 5"/>',
+    mic: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>',
+    gauge: '<path d="M4 18a8 8 0 1 1 16 0"/><path d="M12 18l4-6"/>',
+    users: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.5a3.5 3.5 0 0 1 0 7M18 14a6 6 0 0 1 3.5 6"/>',
+    db: '<ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/>',
+    refresh: '<path d="M20 11a8 8 0 0 0-14.5-4.5L4 8M4 4v4h4M4 13a8 8 0 0 0 14.5 4.5L20 16M20 20v-4h-4"/>',
+    terminal: '<path d="M4 6l5 5-5 5M12 18h8"/>',
+    slash: '<path d="M15 4L9 20"/>',
+    search: '<circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/>',
+  };
+  function icon(name) {
+    return SVG_OPEN + (ICONS[name] || "") + "</svg>";
+  }
   const CHEVRON =
     '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>';
   const CROSS =
@@ -139,7 +248,6 @@
   }) {
     const {
       UI_THEMES,
-      activeUiTheme,
       getThemePreference,
       getUiThemeId,
       setThemePreference,
@@ -156,6 +264,8 @@
     const setVoiceLangPreference = (lang) => voice.setLang(lang);
 
     const settingsDrafts = {};
+    // A page builder sets this while it renders to show its bottom sheet.
+    let pendingSheet = null;
 
     function h(tag, props, ...kids) {
       const el = document.createElement(tag);
@@ -182,18 +292,29 @@
       return state.settings.data || {};
     }
 
+    function isAdminUser() {
+      return state.isAdmin !== false;
+    }
+
+    function pageVisible(page) {
+      return !ADMIN_PAGES.has(page) || isAdminUser();
+    }
+
     function openSettings(page = "index") {
+      page = PAGE_ALIASES[page] || page;
+      if (!SETTINGS_PAGES[page] || !pageVisible(page)) page = "index";
       closeDrawer();
       els.terminalView.classList.add("hidden");
       els.chatView.classList.add("hidden");
       els.settingsView.classList.remove("hidden");
       const changedPage = state.settings.page !== page;
       state.settings.page = page;
+      if (changedPage) clearSheets();
       sendWS({ type: "settings_get" });
-      if (page === "home" && state.isAdmin !== false) {
+      if ((page === "automations" || page === "index") && isAdminUser()) {
         sendWS({ type: "automations_list" });
       }
-      if ((page === "account" || page === "index") && !state.settings.usage && !state.settings.usageLoading) {
+      if ((page === "usage" || page === "index") && !state.settings.usage && !state.settings.usageLoading) {
         requestSettingsUsage();
       }
       renderSettings();
@@ -202,19 +323,60 @@
 
     function closeSettingsView({ silent = false } = {}) {
       if (!state.settings.page) return;
+      clearSheets();
       state.settings.page = null;
       els.settingsView.classList.add("hidden");
       if (!silent) els.chatView.classList.remove("hidden");
     }
 
+    function sheetOpen() {
+      const s = state.settings;
+      return Boolean(
+        s.sheet ||
+          (s.customProviderEdit !== null && s.customProviderEdit !== undefined) ||
+          s.automationEditId
+      );
+    }
+
+    function clearSheets() {
+      state.settings.sheet = null;
+      state.settings.customProviderEdit = null;
+      state.settings.automationEditId = null;
+    }
+
+    function openSheet(name) {
+      state.settings.sheet = name;
+      state.settings.focusSheet = true;
+      renderSettings();
+    }
+
+    function closeSheet() {
+      clearSheets();
+      renderSettings();
+    }
+
     function settingsGoBack() {
-      if (state.settings.page && state.settings.page !== "index") openSettings("index");
+      if (sheetOpen()) {
+        closeSheet();
+        return;
+      }
+      const page = state.settings.page;
+      if (page && PAGE_PARENT[page]) openSettings(PAGE_PARENT[page]);
+      else if (page && page !== "index") openSettings("index");
       else closeSettingsView();
     }
 
     function requestSettingsUsage() {
       state.settings.usageLoading = true;
       sendWS({ type: "run_local_command", command: "usage" });
+    }
+
+    function restartOpenCode() {
+      state.settings.agyChanged = false;
+      state.settings.mcpChanged = false;
+      showToast("Restarting OpenCode…");
+      sendWS({ type: "restart_acp" });
+      renderSettings();
     }
 
     function agyUpdate(patch) {
@@ -262,8 +424,16 @@
 
     // --- building blocks ---------------------------------------------------
 
-    function setHeader(title, key) {
-      return h("div", { class: "set-h" }, h("h2", { text: title }), key ? h("span", { class: "set-key", text: key }) : null);
+    // Section heading. An optional action (label + handler) sits on the right.
+    function setHeader(title, action) {
+      return h(
+        "div",
+        { class: "set-h" },
+        h("h2", { text: title }),
+        action && action.label
+          ? h("button", { type: "button", class: "text-btn", text: action.label, disabled: Boolean(action.disabled), onclick: action.onClick })
+          : null
+      );
     }
 
     function setGroup(...rows) {
@@ -274,21 +444,35 @@
       return h("p", { class: "set-note " + cls, text });
     }
 
+    function setIntro(text) {
+      return h("p", { class: "set-intro", text });
+    }
+
+    // Config keys stay out of sight; they show as a tooltip and feed search.
     function labelBlock(label, key, desc) {
       return h(
         "span",
-        { class: "set-label" },
-        label,
-        key ? h("span", { class: "set-key", text: key }) : null,
+        { class: "set-label", title: key ? "Config: " + key : null },
+        h("span", { class: "set-title", text: label }),
         desc ? h("span", { class: "set-desc", text: desc }) : null
       );
     }
 
-    function linkRow(label, value, page, key) {
+    function linkRow(label, value, page, desc) {
       return h(
         "button",
         { class: "set-row set-link", type: "button", onclick: () => openSettings(page) },
-        labelBlock(label, key),
+        labelBlock(label, null, desc),
+        value !== undefined && value !== null && value !== "" ? h("span", { class: "set-value", text: value }) : null,
+        h("span", { class: "set-chevron", html: CHEVRON })
+      );
+    }
+
+    function actionRow(label, value, onClick, desc, { disabled = false } = {}) {
+      return h(
+        "button",
+        { class: "set-row set-link", type: "button", disabled, onclick: onClick },
+        labelBlock(label, null, desc),
         value !== undefined && value !== null && value !== "" ? h("span", { class: "set-value", text: value }) : null,
         h("span", { class: "set-chevron", html: CHEVRON })
       );
@@ -335,7 +519,7 @@
       );
     }
 
-    function radioRow(title, desc, tag, selected, onPick, { disabled = false } = {}) {
+    function radioRow(title, desc, tag, selected, onPick, { disabled = false, note = "" } = {}) {
       return h(
         "button",
         {
@@ -347,8 +531,14 @@
           onclick: onPick,
         },
         h("span", { class: "set-radio-dot", "aria-hidden": "true" }, h("i")),
-        labelBlock(title, null, desc),
-        tag ? h("span", { class: "set-key set-tag", text: tag }) : null
+        h(
+          "span",
+          { class: "set-label" },
+          h("span", { class: "set-title", text: title }),
+          desc ? h("span", { class: "set-desc", text: desc }) : null,
+          note ? h("span", { class: "set-pill", text: note }) : null
+        ),
+        tag ? h("span", { class: "set-tag", text: tag }) : null
       );
     }
 
@@ -416,6 +606,44 @@
       return input;
     }
 
+    function fieldLabel(forKey, text, hint) {
+      return h("label", { class: "set-field-label", for: "set-" + forKey }, text, hint ? h("span", { class: "set-hint", text: hint }) : null);
+    }
+
+    function takeDraft(key, fallback = "") {
+      const raw = settingsDrafts[key] !== undefined ? settingsDrafts[key] : fallback;
+      const v = String(raw || "").trim();
+      delete settingsDrafts[key];
+      return v;
+    }
+
+    // Queue a bottom sheet (dialog on desktop) for the page being rendered.
+    function sheet(title, body, { onCancel = closeSheet } = {}) {
+      pendingSheet = { title, body, onCancel };
+      return null;
+    }
+
+    function renderSheet() {
+      if (!pendingSheet) return null;
+      const { title, body, onCancel } = pendingSheet;
+      return h(
+        "div",
+        { class: "set-sheet-wrap" },
+        h("div", { class: "set-sheet-scrim", "aria-hidden": "true", onclick: onCancel }),
+        h(
+          "section",
+          { class: "set-sheet", role: "dialog", "aria-modal": "true", "aria-labelledby": "set-sheet-title" },
+          h(
+            "div",
+            { class: "set-sheet-head" },
+            h("h2", { id: "set-sheet-title", text: title }),
+            h("button", { type: "button", class: "text-btn", text: "Cancel", onclick: onCancel })
+          ),
+          h("div", { class: "set-sheet-body" }, body)
+        )
+      );
+    }
+
     function normalizeNotifyService(raw) {
       const value = String(raw || "").trim().toLowerCase();
       if (!value) return "";
@@ -475,17 +703,6 @@
       return `${count} device${count === 1 ? "" : "s"}`;
     }
 
-    function takeDraft(key, fallback = "") {
-      const raw = settingsDrafts[key] !== undefined ? settingsDrafts[key] : fallback;
-      const v = String(raw || "").trim();
-      delete settingsDrafts[key];
-      return v;
-    }
-
-    function fieldLabel(forKey, text, key) {
-      return h("label", { class: "set-field-label", for: "set-" + forKey }, text, key ? h("span", { class: "set-key", text: key }) : null);
-    }
-
     function noticeBlock() {
       const out = [];
       const n = state.settings.notice;
@@ -512,54 +729,212 @@
         out.push(
           h(
             "div",
-            { class: "set-notice" },
+            { class: "set-notice restart", role: "status" },
             h("span", { text: "Add-on options saved. They apply after the add-on restarts." }),
-            btn("Restart add-on", () => settingsAction("addon_restart"), { busy: isBusy("addon_restart") })
+            btn("Restart add-on", () => settingsAction("addon_restart"), { cls: "primary", busy: isBusy("addon_restart") })
           )
         );
       } else if (state.settings.mcpChanged) {
         out.push(
           h(
             "div",
-            { class: "set-notice" },
-            h("span", { text: "MCP configuration updated. Restart OpenCode to connect." }),
-            btn("Restart OpenCode", () => {
-              state.settings.mcpChanged = false;
-              showToast("Restarting OpenCode…");
-              sendWS({ type: "restart_acp" });
-              renderSettings();
-            })
+            { class: "set-notice restart", role: "status" },
+            h("span", { text: "MCP servers changed. Restart OpenCode to connect." }),
+            btn("Restart OpenCode", restartOpenCode, { cls: "primary" })
           )
         );
       } else if (state.settings.agyChanged) {
         out.push(
           h(
             "div",
-            { class: "set-notice" },
-            h("span", { text: "Saved. Restart OpenCode to apply it to running chats." }),
-            btn("Restart OpenCode", () => {
-              state.settings.agyChanged = false;
-              state.settings.mcpChanged = false;
-              showToast("Restarting OpenCode…");
-              sendWS({ type: "restart_acp" });
-              renderSettings();
-            })
+            { class: "set-notice restart", role: "status" },
+            h("span", { text: "Saved. Running chats pick this up after a restart." }),
+            btn("Restart OpenCode", restartOpenCode, { cls: "primary" })
           )
         );
       }
       return out;
     }
 
+    // --- navigation: summaries, search, sidebar ------------------------------
+
+    function modeName(value) {
+      const m = NEW_CHAT_MODES.find((x) => x.value === value);
+      return m ? m.name : value || "Ask first";
+    }
+
+    function presetIsOn(preset, rules) {
+      const key = (r) => `${r.action}\u0000${r.resource}\u0000${r.effect}`;
+      return preset.rules.every((r) => rules.some((x) => key(x) === key(r)));
+    }
+
+    function plural(n, word) {
+      return `${n} ${word}${n === 1 ? "" : "s"}`;
+    }
+
+    // One-line state summary for each page row, plus whether it needs attention.
+    function pageSummary(page) {
+      const d = sData();
+      const opencode = d.opencode || {};
+      const addon = d.addon || {};
+      switch (page) {
+        case "models": {
+          const provider = state.authRequired ? "No provider connected" : "Connected";
+          return { text: `${provider} · default ${opencode.model || "OpenCode default"}`, attention: Boolean(state.authRequired) };
+        }
+        case "permissions": {
+          const rules = Array.isArray(opencode.permissions) ? opencode.permissions : [];
+          const on = PERMISSION_PRESETS.filter((p) => presetIsOn(p, rules)).length;
+          return { text: `${modeName(addon.execution_mode || "default")} · ${on} shortcut${on === 1 ? "" : "s"} on` };
+        }
+        case "tools": {
+          const apps = (d.apps || []).filter((a) => a.enabled).length;
+          const parts = [plural((d.mcp || []).length, "MCP server")];
+          if (apps) parts.push(plural(apps, "app"));
+          parts.push(plural((d.skills || []).length, "skill"));
+          return { text: parts.join(" · ") };
+        }
+        case "automations": {
+          const items = Array.isArray(state.settings.automations) ? state.settings.automations : [];
+          const active = items.filter((a) => a.status !== "paused").length;
+          return { text: items.length ? `${active} active${items.length > active ? ` · ${items.length - active} paused` : ""}` : "None yet" };
+        }
+        case "health": {
+          const hs = d.home_status || {};
+          if (!hs.available) return { text: "Status unavailable" };
+          const un = Number(hs.unavailableCount) || 0;
+          const low = Number(hs.lowBatteryCount) || 0;
+          if (!un && !low) return { text: "All entities available" };
+          return { text: `${un} unavailable · ${low} low battery`, attention: true };
+        }
+        case "backups": {
+          const list = Array.isArray(d.backups) ? d.backups : [];
+          if (!list.length) return { text: "No backups yet" };
+          const latest = list.map((b) => String(b.date || "")).sort().pop();
+          return { text: `${plural(list.length, "backup")}${latest ? " · latest " + formatBackupDate(latest) : ""}` };
+        }
+        case "notifications":
+          return { text: notifySummary(addon) };
+        case "appearance": {
+          const pref = getThemePreference();
+          const theme = (UI_THEMES || []).find((t) => t.id === getUiThemeId());
+          const prefLabel = { system: "System", light: "Light", dark: "Dark" }[pref] || "System";
+          return { text: theme ? `${prefLabel} · ${theme.label} theme` : prefLabel };
+        }
+        case "voice":
+          if (!isVoiceInputSupported()) return { text: "Not available in this browser" };
+          return { text: `${getVoiceInputEnabled() ? "On" : "Off"} · ${getEffectiveVoiceLang()}` };
+        case "usage":
+          return { text: usageSummary() || "Not loaded" };
+        case "users": {
+          const allowed = Array.isArray(addon.allowed_non_admin_users) ? addon.allowed_non_admin_users.length : 0;
+          return { text: `${allowed ? plural(allowed, "non-admin") : "Admins only"} · ${addon.per_user_chats ? "separate chats" : "shared chats"}` };
+        }
+        case "storage": {
+          const conv = d.conversations || {};
+          return { text: conv.count ? `${plural(conv.count, "chat")}${conv.size ? " · " + conv.size : ""}` : "None" };
+        }
+        case "updates":
+          return { text: `${d.version ? "v" + d.version : "Version unknown"} · auto-update ${addon.opencode_auto_update === false ? "off" : "on"}` };
+        default:
+          return { text: "" };
+      }
+    }
+
+    function navRow(item) {
+      const summary = pageSummary(item.page);
+      return h(
+        "button",
+        { class: "set-row set-link set-nav-row", type: "button", onclick: () => openSettings(item.page) },
+        h("span", { class: "set-ic tone-" + item.tone, html: icon(item.icon) }),
+        labelBlock(SETTINGS_PAGES[item.page], null, summary.text),
+        summary.attention ? h("span", { class: "set-attn", role: "img", "aria-label": "Needs attention" }) : null,
+        h("span", { class: "set-chevron", html: CHEVRON })
+      );
+    }
+
+    function visibleGroups() {
+      return NAV_GROUPS.map((g) => ({ ...g, items: g.items.filter((i) => pageVisible(i.page)) })).filter((g) => g.items.length);
+    }
+
+    function searchInput(where) {
+      const input = h("input", {
+        class: "set-search-input",
+        type: "search",
+        id: "set-search-" + where,
+        "data-draft": "search-" + where,
+        placeholder: "Search settings",
+        "aria-label": "Search settings",
+        autocomplete: "off",
+        spellcheck: "false",
+      });
+      input.value = state.settings.searchQuery || "";
+      input.addEventListener("input", () => {
+        state.settings.searchQuery = input.value;
+        if (state.settings.page !== "index") {
+          state.settings.page = "index";
+          clearSheets();
+        }
+        renderSettings();
+      });
+      return h("label", { class: "set-search" }, h("span", { class: "set-search-icon", html: icon("search") }), input);
+    }
+
+    function searchMatches(query) {
+      const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+      const matches = (hay) => words.every((w) => hay.includes(w));
+      const out = [];
+      if (matches(("this chat " + SESSION_KEYWORDS).toLowerCase())) {
+        out.push({ page: "session", icon: "chat", tone: "accent" });
+      }
+      visibleGroups().forEach((g) =>
+        g.items.forEach((item) => {
+          const hay = `${SETTINGS_PAGES[item.page]} ${g.title} ${item.keywords}`.toLowerCase();
+          if (matches(hay)) out.push(item);
+        })
+      );
+      return out;
+    }
+
+    function renderSideNav() {
+      const current = PAGE_PARENT[state.settings.page] || state.settings.page;
+      const item = (page, iconName, label) =>
+        h(
+          "button",
+          {
+            type: "button",
+            class: "set-sidenav-item" + (current === page ? " on" : ""),
+            "aria-current": current === page ? "page" : null,
+            onclick: () => openSettings(page),
+          },
+          h("span", { class: "set-sidenav-ic", html: icon(iconName) }),
+          h("span", { text: label })
+        );
+      return h(
+        "nav",
+        { class: "set-sidenav", "aria-label": "Settings sections" },
+        searchInput("nav"),
+        item("index", "gauge", "Overview"),
+        item("session", "chat", "This chat"),
+        visibleGroups().map((g) => [
+          h("p", { class: "set-sidenav-h", text: g.title }),
+          g.items.map((i) => item(i.page, i.icon, SETTINGS_PAGES[i.page])),
+        ])
+      );
+    }
+
     // --- pages -------------------------------------------------------------
 
     function renderSettings() {
-      const page = state.settings.page;
+      let page = state.settings.page;
       if (!page) return;
+      if (PAGE_ALIASES[page]) page = state.settings.page = PAGE_ALIASES[page];
       els.settingsTitle.textContent = SETTINGS_PAGES[page] || "Settings";
-      els.settingsBackLabel.textContent = page === "index" ? "Chat" : "Settings";
+      els.settingsBackLabel.textContent =
+        page === "index" ? "Chat" : PAGE_PARENT[page] ? "Back" : "Settings";
       els.btnSettingsDone.classList.toggle("hidden", page !== "index");
 
-      const active = document.activeElement;
+      const active = typeof document !== "undefined" ? document.activeElement : null;
       const focusKey = active && active.dataset ? active.dataset.draft : null;
       const selStart = focusKey && active.selectionStart;
       const scrollTop = els.settingsScroll.scrollTop;
@@ -569,17 +944,43 @@
         session: renderSettingsSession,
         models: renderSettingsModels,
         permissions: renderSettingsPermissions,
-        integrations: renderSettingsIntegrations,
-        apps: renderSettingsApps,
-        home: renderSettingsHome,
-        addon: renderSettingsAddon,
-        account: renderSettingsAccount,
+        rules: renderSettingsRules,
+        tools: renderSettingsTools,
+        automations: renderSettingsAutomations,
+        health: renderSettingsHealth,
+        backups: renderSettingsBackups,
+        notifications: renderSettingsNotifications,
+        appearance: renderSettingsAppearance,
+        voice: renderSettingsVoice,
+        usage: renderSettingsUsage,
+        users: renderSettingsUsers,
+        storage: renderSettingsStorage,
+        updates: renderSettingsUpdates,
       };
-      const body = h("div", { class: "set-page" }, noticeBlock(), (builders[page] || renderSettingsIndex)());
+      pendingSheet = null;
+      const content = (builders[page] || renderSettingsIndex)();
+      const body = h(
+        "div",
+        { class: "set-layout" },
+        renderSideNav(),
+        h(
+          "div",
+          { class: "set-page set-page-" + page },
+          h("h2", { class: "set-page-title", text: SETTINGS_PAGES[page] }),
+          noticeBlock(),
+          content
+        ),
+        renderSheet()
+      );
       els.settingsBody.replaceChildren(body);
       els.settingsScroll.scrollTop = scrollTop;
 
-      if (focusKey) {
+      const canQuery = typeof els.settingsBody.querySelector === "function";
+      if (canQuery && state.settings.focusSheet) {
+        state.settings.focusSheet = false;
+        const first = els.settingsBody.querySelector(".set-sheet input, .set-sheet textarea, .set-sheet select");
+        if (first) first.focus();
+      } else if (canQuery && focusKey) {
         const again = els.settingsBody.querySelector(`[data-draft="${CSS.escape(focusKey)}"]`);
         if (again) {
           again.focus();
@@ -592,6 +993,132 @@
 
     function loadingNote() {
       return state.settings.data ? null : setNote("Loading settings…");
+    }
+
+    function renderSettingsIndex() {
+      const d = sData();
+      const c = getSessionControls();
+      const pct = contextPercent();
+      const readOnlyNonAdmin = state.isAdmin === false;
+      const query = String(state.settings.searchQuery || "").trim();
+
+      const status = h(
+        "div",
+        { class: "set-status" },
+        h("span", { class: "conn-dot " + (state.acpConnected ? "online" : "offline"), "aria-hidden": "true" }),
+        h(
+          "span",
+          { class: "set-status-text" },
+          h("span", { class: "set-status-title", text: state.acpConnected ? "OpenCode is connected" : "OpenCode is not connected" }),
+          h("span", { class: "set-status-sub", text: d.version || state.agentVersion ? `v${d.version || state.agentVersion}` : "" })
+        ),
+        readOnlyNonAdmin ? null : btn("Restart", restartOpenCode)
+      );
+
+      const search = h("div", { class: "set-index-search" }, searchInput("index"));
+
+      if (query) {
+        const results = searchMatches(query);
+        return [
+          search,
+          setHeader(results.length ? "Results" : "No results"),
+          results.length
+            ? setGroup(results.map(navRow))
+            : setNote(`Nothing matches “${query}”. Try a word like model, MCP, backup or notify.`),
+        ];
+      }
+
+      return [
+        search,
+        status,
+        readOnlyNonAdmin
+          ? setNote("You're signed in as a Home Assistant user without admin rights, so some settings are view-only.")
+          : null,
+        loadingNote(),
+        setHeader("This chat"),
+        setGroup(
+          linkRow("Model", c.activeModel ? c.activeModel.name : "—", "session"),
+          linkRow("Effort", c.activeThink ? c.activeThink.name : "—", "session"),
+          linkRow("Mode", c.activeMode ? c.activeMode.name : "—", "session"),
+          contextRow(pct)
+        ),
+        visibleGroups().map((g) => [setHeader(g.title), setGroup(g.items.map(navRow))]),
+        h(
+          "div",
+          { class: "set-actions set-index-actions" },
+          readOnlyNonAdmin
+            ? null
+            : h("button", { type: "button", class: "set-btn set-btn-icon", onclick: openTerminalView }, h("span", { html: icon("terminal") }), "Terminal"),
+          h("button", { type: "button", class: "set-btn set-btn-icon", onclick: () => renderHelpModal() }, h("span", { html: icon("slash") }), "Slash commands")
+        ),
+      ];
+    }
+
+    function contextRow(pct) {
+      return h(
+        "div",
+        { class: "set-row set-meter" },
+        h("div", { class: "set-meter-top" }, h("span", { text: "Context used" }), h("span", { class: "set-mono-text muted", text: pct === null ? "—" : pct + "%" })),
+        h("div", { class: "set-bar" }, h("div", { class: "set-bar-fill", style: `width:${pct || 0}%` }))
+      );
+    }
+
+    function renderSettingsSession() {
+      const c = getSessionControls();
+      const opencode = sData().opencode || {};
+      const models = c.modelChoices || [];
+      const efforts = c.effortOptions || [];
+      const currentModelId = c.currentModelId || "";
+      const currentEffort = c.currentEffort || "";
+      const modeRows = (c.modeOptions || [])
+        .filter((m) => m.value !== "turbo")
+        .map((m) =>
+          radioRow(m.name, m.description || MODE_DESCRIPTIONS[m.value] || "", "", m.value === c.effectiveMode, () => setSessionMode(m.value))
+        );
+      const pct = contextPercent();
+      const defaultModel = currentModelId
+        ? currentEffort && currentEffort !== "default"
+          ? `${currentModelId}#${currentEffort}`
+          : currentModelId
+        : "";
+      const isDefault = Boolean(opencode.model && defaultModel && opencode.model === defaultModel);
+
+      return [
+        !state.acpConnected && !models.length ? setNote("These load once OpenCode is connected.") : null,
+        setHeader("Model"),
+        models.length
+          ? setGroup(
+              models.map((m) =>
+                radioRow(m.name, m.providerName || "", "", m.id === currentModelId, () =>
+                  chooseModel ? chooseModel(m.id) : setSessionModel(m.id)
+                )
+              )
+            )
+          : setGroup(h("div", { class: "set-row set-empty", text: "No models reported by OpenCode yet." })),
+
+        setHeader("Effort"),
+        efforts.length
+          ? segmented("Effort", efforts, currentEffort, setSessionEffort)
+          : setGroup(h("div", { class: "set-row set-empty", text: "This model has no effort levels." })),
+        setNote("Higher effort thinks longer and uses more quota."),
+
+        setHeader("Mode"),
+        modeRows.length ? setGroup(modeRows) : setGroup(h("div", { class: "set-row set-empty", text: "No modes reported by OpenCode yet." })),
+
+        setHeader("Context"),
+        setGroup(contextRow(pct)),
+
+        setHeader("New chats"),
+        h(
+          "div",
+          { class: "set-actions" },
+          btn(isDefault ? "Default for new chats" : "Use this model for new chats", () => agyUpdate({ model: defaultModel }), {
+            disabled: !defaultModel || isDefault,
+          }),
+          opencode.model ? btn("Reset default", () => agyUpdate({ model: "" })) : null
+        ),
+        setNote(`New chats start with ${opencode.model || "OpenCode's default model"}.`),
+      ];
     }
 
     function renderCustomProviders() {
@@ -623,6 +1150,7 @@
           ? (provider.models || []).map((m) => (m.name && m.name !== m.id ? `${m.id}: ${m.name}` : m.id)).join("\n")
           : "";
         state.settings.customProviderEdit = provider ? provider.id : "";
+        state.settings.focusSheet = true;
         renderSettings();
       };
       const cancelEdit = () => {
@@ -678,7 +1206,7 @@
         return h(
           "div",
           { class: "set-row" },
-          labelBlock(p.name || p.id, p.id, summary),
+          labelBlock(p.name || p.id, null, summary),
           btn("Edit", () => startEdit(p), { cls: "compact" }),
           confirmBtn(
             "custom-provider-delete:" + p.id,
@@ -690,36 +1218,34 @@
       });
       if (!rows.length) rows.push(h("div", { class: "set-row set-empty", text: "No custom providers." }));
 
-      const form = formOpen
-        ? h(
+      if (formOpen) {
+        sheet(
+          editingId ? "Edit provider" : "New provider",
+          h(
             "div",
             { class: "set-form" },
             fieldLabel("cp-id", "Provider ID", "e.g. ollama"),
             draftInput("cp-id", { disabled: Boolean(editingId), placeholder: "ollama" }),
             fieldLabel("cp-name", "Name"),
-            draftInput("cp-name", { placeholder: "Ollama" }),
+            draftInput("cp-name", { placeholder: "Ollama", mono: false }),
             fieldLabel("cp-baseurl", "Base URL"),
             draftInput("cp-baseurl", { placeholder: "http://host:11434/v1" }),
             fieldLabel("cp-apikey", "API key"),
             draftInput("cp-apikey", { placeholder: "leave blank to keep the current key" }),
-            fieldLabel("cp-models", "Models (one per line)"),
+            fieldLabel("cp-models", "Models, one per line"),
             draftInput("cp-models", { multiline: true, placeholder: "model-id: Display name\nmodel-id" }),
-            h(
-              "div",
-              { class: "set-actions" },
-              btn(editingId ? "Save changes" : "Add provider", submit, { cls: "primary" }),
-              btn("Cancel", cancelEdit)
-            )
-          )
-        : h("div", { class: "set-actions" }, btn("Add provider", () => startEdit(null)));
+            btn(editingId ? "Save changes" : "Add provider", submit, { cls: "primary" })
+          ),
+          { onCancel: cancelEdit }
+        );
+      }
 
       return [
-        setHeader("Custom providers", "providers"),
+        setHeader("Custom providers", { label: "New provider", onClick: () => startEdit(null) }),
         setGroup(rows),
         setNote(
-          "Admin-only. Add an OpenAI-compatible endpoint such as Ollama, LM Studio or vLLM; its models appear in the model picker. The API key is stored in the add-on's protected config."
+          "Any OpenAI-compatible endpoint, such as Ollama, LM Studio or vLLM. Its models appear in the model picker; the API key is kept in the add-on's protected config."
         ),
-        form,
       ];
     }
 
@@ -749,20 +1275,20 @@
         rows.push(
           h(
             "div",
-            { class: "set-form" },
-            fieldLabel(draftKey, info.name || userId, userId),
+            { class: "set-row set-field" },
+            fieldLabel(draftKey, info.name || userId),
             draftInput(draftKey, {
               multiline: true,
               initial: entries.join("\n"),
               placeholder: "provider/model#high\nprovider/model",
             }),
-            btn("Save", save)
+            h("div", { class: "set-inline-end" }, btn("Save", save))
           )
         );
       });
       if (!rows.length) rows.push(h("div", { class: "set-row set-empty", text: "No non-admin users configured." }));
       return [
-        setHeader("Model and effort restrictions", "model_restrictions"),
+        setHeader("Models each user can pick"),
         setGroup(rows),
         setNote("One entry per line: provider/model or provider/model#effort. A user with no entries gets the default model and effort only."),
       ];
@@ -772,8 +1298,8 @@
       const u = state.settings.usage;
       if (!u) return state.settings.usageLoading ? "Loading…" : "";
       if (u.session && typeof u.session === "object") {
-        if (typeof u.session.contextPct === "number") return `ctx ${Math.round(u.session.contextPct)}%`;
-        if (u.session.cost !== undefined) return `$${Number(u.session.cost).toFixed(4)}`;
+        if (typeof u.session.contextPct === "number") return `Context ${Math.round(u.session.contextPct)}%`;
+        if (u.session.cost !== undefined) return `$${Number(u.session.cost).toFixed(4)} this chat`;
       }
       if (!Array.isArray(u.groups)) return state.settings.usageLoading ? "Loading…" : "";
       let lowest = null;
@@ -807,6 +1333,7 @@
     function renderAutomations() {
       const items = Array.isArray(state.settings.automations) ? state.settings.automations : [];
       const editingId = state.settings.automationEditId || "";
+      const formOpen = Boolean(editingId) || state.settings.sheet === "automation";
       const readDraft = (key, fallback = "") =>
         String(settingsDrafts[key] !== undefined ? settingsDrafts[key] : fallback).trim();
 
@@ -825,12 +1352,20 @@
           settingsDrafts["automation-every-unit"] = match ? match[2].toLowerCase() : "hours";
         }
         state.settings.automationEditId = item.id || "";
+        state.settings.focusSheet = true;
         renderSettings();
+      };
+
+      const startCreate = () => {
+        clearAutomationDrafts();
+        state.settings.automationEditId = null;
+        openSheet("automation");
       };
 
       const cancelEdit = () => {
         clearAutomationDrafts();
         state.settings.automationEditId = null;
+        state.settings.sheet = null;
         renderSettings();
       };
 
@@ -841,23 +1376,29 @@
         const paused = item.status === "paused";
         return h(
           "div",
-          { class: "set-row" },
-          labelBlock(
-            item.name || "Scheduled prompt",
-            formatAutomationTrigger(item.trigger),
-            [item.prompt || "", parts.join(" · ")].filter(Boolean).join(" — ")
+          { class: "set-row set-row-wrap" },
+          h(
+            "span",
+            { class: "set-label" },
+            h("span", { class: "set-title", text: item.name || "Scheduled prompt" }),
+            h("span", { class: "set-desc set-mono-desc", text: formatAutomationTrigger(item.trigger) }),
+            h("span", { class: "set-desc", text: [item.prompt || "", parts.join(" · ")].filter(Boolean).join(" — ") })
           ),
-          btn(
-            paused ? "Resume" : "Pause",
-            () => sendWS({ type: paused ? "automation_resume" : "automation_pause", id: item.id }),
-            { cls: "compact" }
-          ),
-          btn("Edit", () => startEdit(item), { cls: "compact" }),
-          confirmBtn(
-            "automation-delete:" + item.id,
-            "Delete",
-            () => sendWS({ type: "automation_delete", id: item.id }),
-            { cls: "danger compact" }
+          h(
+            "div",
+            { class: "set-row-actions" },
+            btn(
+              paused ? "Resume" : "Pause",
+              () => sendWS({ type: paused ? "automation_resume" : "automation_pause", id: item.id }),
+              { cls: "compact" }
+            ),
+            btn("Edit", () => startEdit(item), { cls: "compact" }),
+            confirmBtn(
+              "automation-delete:" + item.id,
+              "Delete",
+              () => sendWS({ type: "automation_delete", id: item.id }),
+              { cls: "danger compact" }
+            )
           )
         );
       });
@@ -865,121 +1406,120 @@
         rows.push(h("div", { class: "set-row set-empty", text: "No scheduled prompts yet." }));
       }
 
-      const triggerType = settingsDrafts["automation-trigger-type"] === "every" ? "every" : "cron";
-      const triggerTypeSelect = h(
-        "select",
-        {
-          class: "set-select",
-          id: "set-automation-trigger-type",
-          "aria-label": "Schedule type",
-          onchange: (e) => {
-            settingsDrafts["automation-trigger-type"] = e.target.value;
-            renderSettings();
+      if (formOpen) {
+        const triggerType = settingsDrafts["automation-trigger-type"] === "every" ? "every" : "cron";
+        const triggerTypeSelect = h(
+          "select",
+          {
+            class: "set-select",
+            id: "set-automation-trigger-type",
+            "aria-label": "Schedule type",
+            onchange: (e) => {
+              settingsDrafts["automation-trigger-type"] = e.target.value;
+              renderSettings();
+            },
           },
-        },
-        [
-          ["cron", "Cron expression"],
-          ["every", "Every interval"],
-        ].map(([value, label]) => h("option", { value, selected: triggerType === value, text: label }))
-      );
+          [
+            ["cron", "Cron expression"],
+            ["every", "Every interval"],
+          ].map(([value, label]) => h("option", { value, selected: triggerType === value, text: label }))
+        );
 
-      const scheduleField =
-        triggerType === "every"
-          ? h(
-              "div",
-              { class: "set-inline" },
-              draftInput("automation-every-n", { type: "number", placeholder: "1" }),
-              h(
-                "select",
-                {
-                  class: "set-select",
-                  id: "set-automation-every-unit",
-                  "aria-label": "Interval unit",
-                  onchange: (e) => {
-                    settingsDrafts["automation-every-unit"] = e.target.value;
+        const scheduleField =
+          triggerType === "every"
+            ? h(
+                "div",
+                { class: "set-inline" },
+                draftInput("automation-every-n", { type: "number", placeholder: "1" }),
+                h(
+                  "select",
+                  {
+                    class: "set-select",
+                    id: "set-automation-every-unit",
+                    "aria-label": "Interval unit",
+                    onchange: (e) => {
+                      settingsDrafts["automation-every-unit"] = e.target.value;
+                    },
                   },
-                },
-                ["minutes", "hours", "days"].map((unit) =>
-                  h("option", {
-                    value: unit,
-                    selected: (settingsDrafts["automation-every-unit"] || "hours") === unit,
-                    text: unit,
-                  })
+                  ["minutes", "hours", "days"].map((unit) =>
+                    h("option", {
+                      value: unit,
+                      selected: (settingsDrafts["automation-every-unit"] || "hours") === unit,
+                      text: unit,
+                    })
+                  )
                 )
               )
-            )
-          : draftInput("automation-cron", { placeholder: "0 9 * * *" });
+            : draftInput("automation-cron", { placeholder: "0 9 * * *" });
 
-      const submitAutomation = () => {
-        const name = readDraft("automation-name");
-        const prompt = readDraft("automation-prompt");
-        const fail = (text) => {
-          state.settings.notice = { ok: false, text };
+        const submitAutomation = () => {
+          const name = readDraft("automation-name");
+          const prompt = readDraft("automation-prompt");
+          const fail = (text) => {
+            state.settings.notice = { ok: false, text };
+            renderSettings();
+          };
+          if (!name || !prompt) {
+            fail("Enter a name and a prompt for the scheduled prompt.");
+            return;
+          }
+          let trigger;
+          if (triggerType === "cron") {
+            const cron = readDraft("automation-cron").replace(/\s+/g, " ");
+            if (cron.split(" ").filter(Boolean).length !== 5) {
+              fail("Enter a 5-field cron expression, e.g. 0 9 * * *.");
+              return;
+            }
+            trigger = { type: "cron", cron };
+          } else {
+            const n = Number(readDraft("automation-every-n", "1"));
+            const unit = settingsDrafts["automation-every-unit"] || "hours";
+            if (!Number.isInteger(n) || n < 1 || !["minutes", "hours", "days"].includes(unit)) {
+              fail("Enter a positive interval.");
+              return;
+            }
+            const singular = { minutes: "minute", hours: "hour", days: "day" };
+            trigger = { type: "every", every: `${n} ${n === 1 ? singular[unit] : unit}` };
+          }
+          if (editingId) {
+            sendWS({ type: "automation_update", id: editingId, name, trigger, prompt });
+          } else {
+            sendWS({ type: "automation_create", name, trigger, prompt });
+          }
+          state.settings.automationEditId = null;
+          state.settings.sheet = null;
+          state.settings.notice = null;
+          clearAutomationDrafts();
           renderSettings();
         };
-        if (!name || !prompt) {
-          fail("Enter a name and a prompt for the scheduled prompt.");
-          return;
-        }
-        let trigger;
-        if (triggerType === "cron") {
-          const cron = readDraft("automation-cron").replace(/\s+/g, " ");
-          if (cron.split(" ").filter(Boolean).length !== 5) {
-            fail("Enter a 5-field cron expression, e.g. 0 9 * * *.");
-            return;
-          }
-          trigger = { type: "cron", cron };
-        } else {
-          const n = Number(readDraft("automation-every-n", "1"));
-          const unit = settingsDrafts["automation-every-unit"] || "hours";
-          if (!Number.isInteger(n) || n < 1 || !["minutes", "hours", "days"].includes(unit)) {
-            fail("Enter a positive interval.");
-            return;
-          }
-          const singular = { minutes: "minute", hours: "hour", days: "day" };
-          trigger = { type: "every", every: `${n} ${n === 1 ? singular[unit] : unit}` };
-        }
-        const editingId = state.settings.automationEditId;
-        if (editingId) {
-          sendWS({ type: "automation_update", id: editingId, name, trigger, prompt });
-        } else {
-          sendWS({ type: "automation_create", name, trigger, prompt });
-        }
-        state.settings.automationEditId = null;
-        state.settings.notice = null;
-        clearAutomationDrafts();
-        renderSettings();
-      };
 
-      return [
-        setHeader("Scheduled prompts", "OpenCode automations"),
-        setGroup(rows),
-        setNote("Admin-only. Each scheduled prompt runs in its linked OpenCode chat session, and the result appears there."),
-        h(
-          "div",
-          { class: "set-form" },
-          fieldLabel("automation-name", "Name"),
-          draftInput("automation-name", { placeholder: "Morning summary" }),
-          fieldLabel("automation-trigger-type", "Schedule"),
-          triggerTypeSelect,
-          triggerType === "every"
-            ? fieldLabel("automation-every-n", "Interval")
-            : fieldLabel("automation-cron", "Cron expression (5 fields)"),
-          scheduleField,
-          fieldLabel("automation-prompt", "Prompt"),
-          draftInput("automation-prompt", { multiline: true, placeholder: "Summarize today's Home Assistant alerts." }),
+        sheet(
+          editingId ? "Edit scheduled prompt" : "New scheduled prompt",
           h(
             "div",
-            { class: "set-actions" },
+            { class: "set-form" },
+            fieldLabel("automation-name", "Name"),
+            draftInput("automation-name", { placeholder: "Morning summary", mono: false }),
+            fieldLabel("automation-trigger-type", "Schedule"),
+            triggerTypeSelect,
+            triggerType === "every"
+              ? fieldLabel("automation-every-n", "Interval")
+              : fieldLabel("automation-cron", "Cron expression", "5 fields, e.g. 0 9 * * * for 09:00 daily"),
+            scheduleField,
+            fieldLabel("automation-prompt", "Prompt"),
+            draftInput("automation-prompt", { multiline: true, mono: false, placeholder: "Summarize today's Home Assistant alerts." }),
             btn(editingId ? "Save changes" : "Add scheduled prompt", submitAutomation, { cls: "primary" }),
             editingId ? btn("Cancel", cancelEdit) : null
-          )
-        ),
-        h(
-          "div",
-          { class: "set-actions" },
-          btn("Refresh scheduled prompts", () => sendWS({ type: "automations_list" }))
-        ),
+          ),
+          { onCancel: cancelEdit }
+        );
+      }
+
+      return [
+        setIntro("Run a prompt on a schedule. Each one runs in its own linked chat, and the result appears there."),
+        setHeader("Scheduled prompts", { label: "Refresh", onClick: () => sendWS({ type: "automations_list" }) }),
+        setGroup(rows),
+        h("div", { class: "set-actions" }, btn("New scheduled prompt", startCreate, { cls: "primary" })),
       ];
     }
 
@@ -1005,7 +1545,7 @@
     function renderBackups() {
       const list = Array.isArray(sData().backups) ? sData().backups : [];
       return [
-        setHeader("Backups", "Supervisor /backups"),
+        setHeader("Backups"),
         setGroup(
           list.length
             ? list.map((b) => {
@@ -1013,16 +1553,16 @@
                 return h(
                   "div",
                   { class: "set-row" },
-                  labelBlock(String(b.name || b.slug || "Backup"), formatBackupDate(b.date), formatBackupSize(b.size)),
-                  tags ? h("span", { class: "set-key set-tag", text: tags }) : null
+                  labelBlock(String(b.name || b.slug || "Backup"), null, `${formatBackupDate(b.date)} · ${formatBackupSize(b.size)}`),
+                  tags ? h("span", { class: "set-tag", text: tags }) : null
                 );
               })
-            : h("div", { class: "set-row" }, h("span", { class: "set-desc", text: "No Home Assistant backups yet." })),
-          h(
-            "div",
-            { class: "set-actions" },
-            btn("Create full backup", () => settingsAction("backup_create", {}), { busy: isBusy("backup_create") })
-          )
+            : h("div", { class: "set-row" }, h("span", { class: "set-desc", text: "No Home Assistant backups yet." }))
+        ),
+        h(
+          "div",
+          { class: "set-actions" },
+          btn("Create full backup", () => settingsAction("backup_create", {}), { busy: isBusy("backup_create") })
         ),
         setNote("Backups are restored from Home Assistant itself (Settings → System → Backups)."),
       ];
@@ -1032,7 +1572,7 @@
       const hs = sData().home_status || {};
       if (!hs.available) {
         return [
-          setHeader("Home status", "read-only · zero tokens"),
+          setHeader("Home status"),
           setNote("Home Assistant status is unavailable (homeassistant_api must be enabled)."),
         ];
       }
@@ -1040,24 +1580,24 @@
       const lowBattery = Array.isArray(hs.lowBattery) ? hs.lowBattery : [];
       const errors = String(hs.errors || "");
       return [
-        setHeader("Home status", "read-only · zero tokens"),
+        setHeader("Home status", { label: "Refresh", onClick: () => sendWS({ type: "settings_get" }) }),
         setGroup(
           valueRow("Unavailable entities", String(hs.unavailableCount || 0)),
           valueRow("Low battery", String(hs.lowBatteryCount || 0)),
           valueRow("Recent error lines", String(hs.errorCount || 0)),
-          h("div", { class: "set-actions" }, btn("Refresh", () => sendWS({ type: "settings_get" })))
+          h("div", { class: "set-actions set-actions-inset" }, btn("Refresh", () => sendWS({ type: "settings_get" })))
         ),
         setHeader("Unavailable entities"),
         setGroup(
           unavailable.length
             ? h(
                 "div",
-                { style: "max-height:200px; overflow:auto;" },
+                { class: "set-scroll-list" },
                 unavailable.map((e) =>
                   h(
                     "div",
                     { class: "set-row" },
-                    labelBlock(String(e.name || e.entity_id || ""), String(e.entity_id || ""), String(e.state || ""))
+                    labelBlock(String(e.name || e.entity_id || ""), null, [String(e.entity_id || ""), String(e.state || "")].filter(Boolean).join(" · "))
                   )
                 )
               )
@@ -1068,12 +1608,12 @@
           lowBattery.length
             ? h(
                 "div",
-                { style: "max-height:200px; overflow:auto;" },
+                { class: "set-scroll-list" },
                 lowBattery.map((e) =>
                   h(
                     "div",
                     { class: "set-row" },
-                    labelBlock(String(e.name || e.entity_id || ""), String(e.entity_id || "")),
+                    labelBlock(String(e.name || e.entity_id || ""), null, String(e.entity_id || "")),
                     h("span", { class: "set-value", text: `${Number(e.level) || 0}%` })
                   )
                 )
@@ -1084,233 +1624,83 @@
         setGroup(
           errors
             ? h("pre", {
-                class: "set-mono-text",
+                class: "set-mono-text set-pre",
                 style: "margin:0; white-space:pre-wrap; overflow:auto; max-height:240px;",
                 text: errors,
               })
             : h("div", { class: "set-row" }, h("span", { class: "set-desc", text: "No recent errors." }))
         ),
-        setNote("Read-only Home Assistant status using the Supervisor token. No model tokens are used."),
       ];
     }
 
     function renderHaDiagnostics() {
       return [
-        setHeader("Home Assistant diagnostics", "read-only · zero tokens"),
-        setGroup(
-          h(
-            "div",
-            { class: "set-actions" },
-            btn("Check configuration", () => settingsAction("ha_check"), { busy: isBusy("ha_check") }),
-            btn("Show recent errors", () => settingsAction("ha_log"), { busy: isBusy("ha_log") }),
-            btn("List unavailable entities", () => settingsAction("ha_unavailable"), { busy: isBusy("ha_unavailable") })
-          )
+        setHeader("Run a check"),
+        h(
+          "div",
+          { class: "set-actions set-actions-tight" },
+          btn("Check configuration", () => settingsAction("ha_check"), { busy: isBusy("ha_check") }),
+          btn("Show recent errors", () => settingsAction("ha_log"), { busy: isBusy("ha_log") }),
+          btn("List unavailable entities", () => settingsAction("ha_unavailable"), { busy: isBusy("ha_unavailable") })
         ),
-        setNote("Runs read-only Home Assistant checks through ha-api using the Supervisor token. No model tokens are used."),
+        setNote("Results appear at the top of this page."),
       ];
     }
 
-    function renderSettingsIndex() {
-      const d = sData();
-      const opencode = d.opencode || {};
-      const addon = d.addon || {};
-      const c = getSessionControls();
-      const pct = contextPercent();
-      const readOnlyNonAdmin = state.isAdmin === false;
-
-      const status = h(
-        "div",
-        { class: "set-status" },
-        h("span", { class: "conn-dot " + (state.acpConnected ? "online" : "offline"), "aria-hidden": "true" }),
-        h("span", { class: "set-status-text", text: `OpenCode ${d.version || state.agentVersion || ""} · ${state.acpConnected ? "connected" : "not connected"}` }),
-        readOnlyNonAdmin
-          ? null
-          : btn("Restart OpenCode", () => {
-              state.settings.agyChanged = false;
-              state.settings.mcpChanged = false;
-              showToast("Restarting OpenCode…");
-              sendWS({ type: "restart_acp" });
-            })
-      );
-
-      const integrations =
-        (d.apps || []).length +
-        (d.mcp || []).length +
-        (d.plugins || []).length +
-        (d.skills || []).length +
-        (d.commands || []).length;
-      const providerState = state.authRequired ? "Not connected" : "Connected";
-      const usage = usageSummary();
-      const accountSummary = usage ? `${providerState} · ${usage}` : providerState;
-
+    function renderSettingsHealth() {
+      if (state.isAdmin === false) return [];
       return [
-        status,
-        readOnlyNonAdmin
-          ? setNote("Signed in as a non-admin Home Assistant user. Add-on options, settings updates, provider connections, and Terminal access require an administrator.")
-          : null,
         loadingNote(),
-        setHeader("This chat", "session/set_config_option"),
-        setGroup(
-          linkRow("Model", c.activeModel ? c.activeModel.name : "—", "session"),
-          linkRow("Effort", c.activeThink ? c.activeThink.name : "—", "session"),
-          linkRow("Mode", c.activeMode ? c.activeMode.name : "—", "session"),
-          contextRow(pct)
-        ),
-        setHeader("Settings"),
-        setGroup(
-          linkRow("Models & providers", opencode.model || "OpenCode default", "models"),
-          linkRow("Permissions & safety", `${(opencode.permissions || []).length} rules`, "permissions"),
-          readOnlyNonAdmin ? null : linkRow("Home Assistant", "Status · diagnostics · backups", "home"),
-          linkRow("Integrations", integrations ? `${integrations} configured` : "None", "integrations"),
-          linkRow("Add-on options", addon.execution_mode || "default", "addon"),
-          linkRow("Account & system", accountSummary, "account")
-        ),
-        h(
-          "div",
-          { class: "set-actions" },
-          readOnlyNonAdmin ? null : btn("Open terminal", openTerminalView),
-          btn("Slash commands", () => renderHelpModal())
-        ),
+        setIntro("Read-only checks of your Home Assistant. They use the Supervisor token, not the model, so they cost no tokens."),
+        ...renderHomeStatus(),
+        ...renderHaDiagnostics(),
       ];
+    }
+
+    function renderSettingsBackups() {
+      if (state.isAdmin === false) return [];
+      return [loadingNote(), ...renderBackups()];
+    }
+
+    function renderSettingsAutomations() {
+      if (state.isAdmin === false) return [];
+      return [...renderAutomations()];
     }
 
     function renderSettingsModels() {
       const opencode = sData().opencode || {};
       const readOnlyNonAdmin = state.isAdmin === false;
+      const tier = state.accountTier || (state.settings.usage && state.settings.usage.tier) || null;
+      const tierUpgrade = tier && typeof tier.upgradeUri === "string" && tier.upgradeUri.startsWith("https://") ? tier.upgradeUri : "";
       return [
         loadingNote(),
-        setHeader("OpenCode defaults", "opencode.json"),
-        setGroup(
-          linkRow("Default model", opencode.model || "OpenCode default", "session", "model")
-        ),
-        ...(readOnlyNonAdmin ? [] : renderCustomProviders()),
-        ...(readOnlyNonAdmin ? [] : renderModelRestrictions()),
-      ];
-    }
-
-    function renderSettingsHome() {
-      if (state.isAdmin === false) return [];
-      return [
-        loadingNote(),
-        setNote("Read-only status and maintenance for Home Assistant."),
-        ...renderHomeStatus(),
-        ...renderHaDiagnostics(),
-        ...renderBackups(),
-        ...renderAutomations(),
-      ];
-    }
-
-    function renderSettingsAddon() {
-      const addon = sData().addon || {};
-      const readOnlyNonAdmin = state.isAdmin === false;
-      const addonLocked = !addon.available || readOnlyNonAdmin;
-      const allowedList = Array.isArray(addon.allowed_non_admin_users) ? addon.allowed_non_admin_users : [];
-      const modeOptions = ["default", "accept-edits", "auto", "plan"];
-      return [
-        loadingNote(),
-        setHeader("Home Assistant add-on", "options.json"),
+        setHeader("Providers"),
         setGroup(
           h(
             "div",
             { class: "set-row" },
-            labelBlock("Mode for new chats", "execution_mode"),
-            h(
-              "select",
-              {
-                class: "set-select",
-                "aria-label": "Mode for new chats",
-                disabled: addonLocked,
-                onchange: (e) => addonUpdate({ execution_mode: e.target.value }),
-              },
-              modeOptions.map((m) =>
-                h("option", { value: m, selected: (addon.execution_mode || "default") === m, text: m })
-              )
-            )
+            labelBlock(
+              state.authRequired ? "No provider connected" : "Providers",
+              null,
+              state.authRequired ? "Connect one to start chatting." : "Connect API-key and sign-in providers to use their models."
+            ),
+            btn("Connect provider", openProvidersModal, { cls: "primary" })
           ),
-          toggleRow("Safety and validation hooks", "enable_safety_hooks", addon.enable_safety_hooks !== false, (on) => addonUpdate({ enable_safety_hooks: on }), { disabled: addonLocked }),
-          toggleRow("Back up YAML before edits", "auto_backup_before_edit", addon.auto_backup_before_edit !== false, (on) => addonUpdate({ auto_backup_before_edit: on }), { disabled: addonLocked }),
-          toggleRow("Connect Home Assistant MCP", "ha_mcp", addon.ha_mcp !== false, (on) => addonUpdate({ ha_mcp: on }), { disabled: addonLocked }),
-          valueRow(
-            "Non-admin access",
-            allowedList.length ? `${allowedList.length} allowed · HA config` : "Admins only · HA config",
-            "allowed_non_admin_users"
-          ),
-          toggleRow("Per-user chats", "per_user_chats", addon.per_user_chats === true, (on) => addonUpdate({ per_user_chats: on }), { disabled: addonLocked }),
-          valueRow("Terminal tab", addon.enable_terminal_tab === false ? "Off · HA config" : "On · HA config", "enable_terminal_tab")
-        ),
-        setNote(
-          readOnlyNonAdmin
-            ? "Add-on configuration is managed by a Home Assistant administrator in Settings → Apps → OpenCode HA → Configuration."
-            : addonLocked
-            ? "Add-on options can only be changed when this runs as a Home Assistant add-on."
-            : "Per-user chats applies immediately as UI conversation separation (not container isolation); most other add-on options take effect after restart. Non-admin allowlist, Auto mode (allow_full_auto), and Terminal tab are managed in Home Assistant: Settings → Apps → OpenCode HA → Configuration."
-        ),
-      ];
-    }
-
-    function contextRow(pct) {
-      return h(
-        "div",
-        { class: "set-row set-meter" },
-        h("div", { class: "set-meter-top" }, h("span", { text: "Context window" }), h("span", { class: "set-mono-text muted", text: pct === null ? "—" : pct + "%" })),
-        h("div", { class: "set-bar" }, h("div", { class: "set-bar-fill", style: `width:${pct || 0}%` }))
-      );
-    }
-
-    function renderSettingsSession() {
-      const c = getSessionControls();
-      const opencode = sData().opencode || {};
-      const models = c.modelChoices || [];
-      const efforts = c.effortOptions || [];
-      const currentModelId = c.currentModelId || "";
-      const currentEffort = c.currentEffort || "";
-      const modeRows = c.modeOptions
-        .filter((m) => m.value !== "turbo")
-        .map((m) =>
-          radioRow(m.name, m.description || MODE_DESCRIPTIONS[m.value] || "", m.value, m.value === c.effectiveMode, () => setSessionMode(m.value))
-        );
-      const pct = contextPercent();
-      const defaultModel = currentModelId
-        ? currentEffort && currentEffort !== "default"
-          ? `${currentModelId}#${currentEffort}`
-          : currentModelId
-        : "";
-      const isDefault = Boolean(opencode.model && defaultModel && opencode.model === defaultModel);
-
-      return [
-        !state.acpConnected && !models.length ? setNote("These load once OpenCode is connected.") : null,
-        setHeader("Model", "model"),
-        models.length
-          ? setGroup(
-              models.map((m) =>
-                radioRow(m.name, m.providerName || "", "", m.id === currentModelId, () =>
-                  chooseModel ? chooseModel(m.id) : setSessionModel(m.id)
-                )
+          tier && tier.name
+            ? h(
+                "div",
+                { class: "set-row" },
+                labelBlock("Plan", null, tier.name),
+                tierUpgrade
+                  ? h("a", { class: "text-btn", href: tierUpgrade, target: "_blank", rel: "noopener noreferrer", text: "Manage ↗" })
+                  : null
               )
-            )
-          : setGroup(h("div", { class: "set-row set-empty", text: "No models reported by OpenCode yet." })),
-
-        setHeader("Effort", "thought_level"),
-        efforts.length
-          ? segmented("Effort", efforts, currentEffort, setSessionEffort)
-          : setGroup(h("div", { class: "set-row set-empty", text: "This model has no effort levels." })),
-        setNote("Higher effort thinks longer and uses more quota."),
-
-        setHeader("Mode", "session/set_mode"),
-        setGroup(modeRows),
-
-        setHeader("Context"),
-        setGroup(contextRow(pct)),
-
-        h(
-          "div",
-          { class: "set-actions" },
-          btn(isDefault ? "Default for new chats" : "Use this model for new chats", () => agyUpdate({ model: defaultModel }), {
-            disabled: !defaultModel || isDefault,
-          }),
-          opencode.model ? btn("Reset default", () => agyUpdate({ model: "" })) : null
+            : null
         ),
-        setNote(`Applies to new chats automatically. Current default: ${opencode.model || "OpenCode default"}.`),
+        setHeader("New chats"),
+        setGroup(linkRow("Default model", opencode.model || "OpenCode default", "session")),
+        setNote("To change it, pick a model in This chat, then choose “Use this model for new chats”."),
+        ...(readOnlyNonAdmin ? [] : renderCustomProviders()),
       ];
     }
 
@@ -1318,81 +1708,27 @@
       const d = sData();
       const opencode = d.opencode || {};
       const addon = d.addon || {};
+      const readOnlyNonAdmin = state.isAdmin === false;
+      const addonLocked = !addon.available || readOnlyNonAdmin;
       const rules = Array.isArray(opencode.permissions) ? opencode.permissions : [];
-      const showAll = state.settings.showAllRules;
-      const shown = rules.slice(0, showAll ? rules.length : 12);
       const ruleKey = (rule) => `${rule.action}\u0000${rule.resource}\u0000${rule.effect}`;
-      const formatRule = (rule) => `${rule.action}: ${rule.resource} → ${rule.effect}`;
+      const currentMode = addon.execution_mode || "default";
+      const fullAuto = typeof addon.allow_full_auto === "boolean" ? addon.allow_full_auto : null;
 
-      const ruleRows = shown.map((rule, index) =>
-        h(
-          "div",
-          { class: "set-row set-list-row" },
-          h("span", { class: "set-mono-text", text: formatRule(rule) }),
-          iconBtn(`Remove rule ${formatRule(rule)}`, () =>
-            agyUpdate({ permissions: rules.filter((_, i) => i !== index) })
-          )
-        )
-      );
-      if (!rules.length) ruleRows.push(h("div", { class: "set-row set-empty", text: "No user rules." }));
-      if (rules.length > 12) {
-        ruleRows.push(
-          h("button", {
-            type: "button",
-            class: "set-row set-more",
-            text: showAll ? "Show fewer" : `Show ${rules.length - 12} more`,
-            onclick: () => {
-              state.settings.showAllRules = !showAll;
-              renderSettings();
-            },
-          })
+      const modeRows = NEW_CHAT_MODES.map((m) => {
+        const autoOff = m.value === "auto" && fullAuto === false && currentMode !== "auto";
+        return radioRow(
+          m.name,
+          MODE_DESCRIPTIONS[m.value],
+          m.value === "default" ? "Recommended" : "",
+          m.value === currentMode,
+          () => addonUpdate({ execution_mode: m.value }),
+          {
+            disabled: addonLocked || autoOff,
+            note: autoOff ? "Turned off in the add-on configuration" : "",
+          }
         );
-      }
-
-      const addRule = () => {
-        const resource = takeDraft("rule-resource");
-        const action = settingsDrafts["rule-action"] || "shell";
-        const effect = settingsDrafts["rule-effect"] || "allow";
-        if (!resource || !PERMISSION_ACTIONS.includes(action) || !PERMISSION_EFFECTS.includes(effect)) {
-          state.settings.notice = { ok: false, text: "Enter an action, a resource and an effect." };
-          renderSettings();
-          return;
-        }
-        agyUpdate({ permissions: [...rules, { action, resource, effect }] });
-      };
-      const actionSelect = h(
-        "select",
-        {
-          class: "set-select mono",
-          id: "set-rule-action",
-          "aria-label": "Rule action",
-          onchange: (e) => {
-            settingsDrafts["rule-action"] = e.target.value;
-          },
-        },
-        PERMISSION_ACTIONS.map((a) =>
-          h("option", { value: a, selected: (settingsDrafts["rule-action"] || "shell") === a, text: a })
-        )
-      );
-      const effectSelect = h(
-        "select",
-        {
-          class: "set-select mono",
-          id: "set-rule-effect",
-          "aria-label": "Rule effect",
-          onchange: (e) => {
-            settingsDrafts["rule-effect"] = e.target.value;
-          },
-        },
-        PERMISSION_EFFECTS.map((e) =>
-          h("option", { value: e, selected: (settingsDrafts["rule-effect"] || "allow") === e, text: e })
-        )
-      );
-
-      const saveWorkdir = () => {
-        const v = takeDraft("workdir");
-        if (v) addonUpdate({ working_directory: v });
-      };
+      });
 
       const togglePreset = (preset, enable) => {
         if (enable) {
@@ -1412,176 +1748,242 @@
         agyUpdate({ permissions: rules.filter((r) => !removeSet.has(ruleKey(r))) });
       };
 
-      const presetRows = PERMISSION_PRESETS.map((preset) => {
-        const isOn = preset.rules.every((r) => rules.some((x) => ruleKey(x) === ruleKey(r)));
-        return toggleRow(preset.label, null, isOn, (on) => togglePreset(preset, on), { desc: preset.desc });
-      });
+      const presetRows = PERMISSION_PRESETS.map((preset) =>
+        toggleRow(preset.label, null, presetIsOn(preset, rules), (on) => togglePreset(preset, on), { desc: preset.desc, disabled: readOnlyNonAdmin })
+      );
 
-      const fullAuto = typeof addon.allow_full_auto === "boolean" ? addon.allow_full_auto : null;
-      const safetyLine =
+      const workdir = addon.working_directory || state.workingDir || "/homeassistant";
+      const saveWorkdir = () => {
+        const v = takeDraft("workdir");
+        if (v) addonUpdate({ working_directory: v });
+        state.settings.sheet = null;
+        renderSettings();
+      };
+      if (state.settings.sheet === "workdir") {
+        sheet(
+          "Working folder",
+          h(
+            "div",
+            { class: "set-form" },
+            fieldLabel("workdir", "Folder OpenCode reads and edits"),
+            draftInput("workdir", { initial: workdir, disabled: addonLocked, onEnter: saveWorkdir }),
+            btn("Save", saveWorkdir, { cls: "primary", disabled: addonLocked })
+          )
+        );
+      }
+
+      const autoLine =
         fullAuto === null
           ? "Auto mode is enabled in the Home Assistant app configuration by allow_full_auto."
           : `Auto mode is ${fullAuto ? "enabled" : "disabled"} in the Home Assistant app configuration by allow_full_auto.`;
 
       return [
         loadingNote(),
-        setHeader("Quick presets", "default off"),
+        setIntro("Choose how much OpenCode can do on its own. Anything not allowed here, it asks you first."),
+        setHeader("New chats start in"),
+        h("div", { class: "set-group", role: "radiogroup", "aria-label": "Mode for new chats" }, modeRows),
+        setNote("To switch the chat you're in, use This chat › Mode. " + autoLine),
+
+        setHeader("Allow without asking"),
         setGroup(presetRows),
-        setNote("Toggle any preset to add or remove its rules below. Presets are off by default."),
 
-        setHeader("Permission rules", "permissions"),
-        setNote("The add-on always asks before commands and edits unless a rule here allows them; some guardrails cannot be overridden."),
-        setGroup(ruleRows),
-        h(
-          "div",
-          { class: "set-form" },
-          fieldLabel("rule-action", "Add a rule: action"),
-          actionSelect,
-          fieldLabel("rule-resource", "Resource"),
-          draftInput("rule-resource", { placeholder: "ha core check *", onEnter: addRule }),
-          fieldLabel("rule-effect", "Effect"),
-          effectSelect,
-          btn("Add rule", addRule)
-        ),
-
-        setHeader("Workspace"),
+        setHeader("Guardrails"),
         setGroup(
-          h(
-            "div",
-            { class: "set-row set-field" },
-            fieldLabel("workdir", "Working directory", "working_directory"),
-            h(
-              "div",
-              { class: "set-inline" },
-              draftInput("workdir", { initial: addon.working_directory || state.workingDir || "/homeassistant", disabled: !addon.available, onEnter: saveWorkdir }),
-              btn("Save", saveWorkdir, { disabled: !addon.available })
-            )
-          )
+          toggleRow("Safety checks", "enable_safety_hooks", addon.enable_safety_hooks !== false, (on) => addonUpdate({ enable_safety_hooks: on }), {
+            disabled: addonLocked,
+            desc: "Block risky commands and validate YAML.",
+          }),
+          toggleRow("Back up YAML before edits", "auto_backup_before_edit", addon.auto_backup_before_edit !== false, (on) => addonUpdate({ auto_backup_before_edit: on }), {
+            disabled: addonLocked,
+            desc: "Keeps a copy of each file it changes.",
+          }),
+          actionRow("Working folder", workdir, () => openSheet("workdir"), null, { disabled: addonLocked })
         ),
+        readOnlyNonAdmin
+          ? setNote("A Home Assistant administrator manages these.")
+          : addonLocked
+          ? setNote("Add-on options can only be changed when this runs as a Home Assistant add-on.")
+          : null,
 
-        setHeader("Safety"),
-        setNote(safetyLine),
+        setHeader("Advanced"),
+        setGroup(linkRow("Custom rules", String(rules.length), "rules", "Allow, ask or deny by pattern. The shortcuts above add their rules here.")),
       ];
     }
 
-    function renderSettingsIntegrations() {
+    function renderSettingsRules() {
+      const opencode = sData().opencode || {};
+      const rules = Array.isArray(opencode.permissions) ? opencode.permissions : [];
+      const showAll = state.settings.showAllRules;
+      const shown = rules.slice(0, showAll ? rules.length : 12);
+      const formatRule = (rule) => `${rule.action}: ${rule.resource} → ${rule.effect}`;
+
+      const ruleRows = shown.map((rule, index) =>
+        h(
+          "div",
+          { class: "set-row set-list-row" },
+          h(
+            "span",
+            { class: "set-label" },
+            h("span", { class: "set-desc set-rule-action", text: ACTION_LABELS[rule.action] || rule.action }),
+            h("span", { class: "set-mono-text", text: rule.resource })
+          ),
+          h("span", { class: "set-chip " + (PERMISSION_EFFECTS.includes(rule.effect) ? rule.effect : ""), text: rule.effect }),
+          iconBtn(`Remove rule ${formatRule(rule)}`, () =>
+            agyUpdate({ permissions: rules.filter((_, i) => i !== index) })
+          )
+        )
+      );
+      if (!rules.length) ruleRows.push(h("div", { class: "set-row set-empty", text: "No custom rules." }));
+      if (rules.length > 12) {
+        ruleRows.push(
+          h("button", {
+            type: "button",
+            class: "set-row set-more",
+            text: showAll ? "Show fewer" : `Show ${rules.length - 12} more`,
+            onclick: () => {
+              state.settings.showAllRules = !showAll;
+              renderSettings();
+            },
+          })
+        );
+      }
+
+      if (state.settings.sheet === "rule") {
+        const addRule = () => {
+          const resource = takeDraft("rule-resource");
+          const action = settingsDrafts["rule-action"] || "shell";
+          const effect = settingsDrafts["rule-effect"] || "allow";
+          if (!resource || !PERMISSION_ACTIONS.includes(action) || !PERMISSION_EFFECTS.includes(effect)) {
+            state.settings.notice = { ok: false, text: "Enter an action, a pattern and an effect." };
+            renderSettings();
+            return;
+          }
+          state.settings.sheet = null;
+          agyUpdate({ permissions: [...rules, { action, resource, effect }] });
+        };
+        const actionSelect = h(
+          "select",
+          {
+            class: "set-select set-select-block",
+            id: "set-rule-action",
+            onchange: (e) => {
+              settingsDrafts["rule-action"] = e.target.value;
+            },
+          },
+          PERMISSION_ACTIONS.map((a) =>
+            h("option", { value: a, selected: (settingsDrafts["rule-action"] || "shell") === a, text: `${ACTION_LABELS[a] || a} (${a})` })
+          )
+        );
+        sheet(
+          "New rule",
+          h(
+            "div",
+            { class: "set-form" },
+            fieldLabel("rule-action", "When OpenCode wants to"),
+            actionSelect,
+            fieldLabel("rule-resource", "Matching", "* matches anything"),
+            draftInput("rule-resource", { placeholder: "ha core check *", onEnter: addRule }),
+            h("span", { class: "set-field-label", id: "set-rule-effect-label" }, "Then"),
+            segmented(
+              "Then",
+              PERMISSION_EFFECTS.map((e) => ({ value: e, name: e.charAt(0).toUpperCase() + e.slice(1) })),
+              settingsDrafts["rule-effect"] || "allow",
+              (v) => {
+                settingsDrafts["rule-effect"] = v;
+                renderSettings();
+              }
+            ),
+            btn("Add rule", addRule, { cls: "primary" })
+          )
+        );
+      }
+
+      return [
+        loadingNote(),
+        setIntro("Each rule says what OpenCode may do with a matching command, path or URL. The add-on asks before anything no rule allows, and some guardrails can't be overridden."),
+        setHeader("Rules", state.isAdmin === false ? null : { label: "New rule", onClick: () => openSheet("rule") }),
+        setGroup(ruleRows),
+      ];
+    }
+
+    function renderSettingsTools() {
       const d = sData();
       const errors = d.errors || {};
       const harness = d.harness || {};
       const mcp = d.mcp || [];
       const plugins = d.plugins || [];
-
-      const mcpRows = mcp.map((s) =>
-        h(
-          "div",
-          { class: "set-row" },
-          labelBlock(s.name, null, [s.status || s.type, s.target, s.error].filter(Boolean).join(" · ")),
-          switchEl(s.enabled, `Enable ${s.name}`, (on) => settingsAction(on ? "mcp_enable" : "mcp_disable", { name: s.name }), isBusy("mcp_enable", s.name) || isBusy("mcp_disable", s.name)),
-          confirmBtn("mcp-rm:" + s.name, "Remove", () => settingsAction("mcp_remove", { name: s.name }), { cls: "danger compact", busy: isBusy("mcp_remove", s.name) })
-        )
-      );
-      if (!mcp.length) mcpRows.push(h("div", { class: "set-row set-empty", text: errors.mcp ? "Could not list MCP servers." : "No MCP servers configured." }));
-
-      const addServer = () => {
-        const name = takeDraft("mcp-name");
-        const target = takeDraft("mcp-target");
-        const headers = takeDraft("mcp-headers").split("\n").map((x) => x.trim()).filter(Boolean);
-        const env = takeDraft("mcp-env").split("\n").map((x) => x.trim()).filter(Boolean);
-        if (!name || !target) {
-          state.settings.notice = { ok: false, text: "Enter a name and a command or URL." };
-          renderSettings();
-          return;
-        }
-        settingsAction("mcp_add", { name, target, headers, env });
-      };
-
-      const pluginRows = plugins.map((p) =>
-        h(
-          "div",
-          { class: "set-row" },
-          labelBlock(p.name, null, [p.status, p.version && "v" + p.version, p.source, p.description].filter(Boolean).join(" · "))
-        )
-      );
-      if (!plugins.length) pluginRows.push(h("div", { class: "set-row set-empty", text: errors.plugins ? "Could not list plugins." : "No plugins installed." }));
-
-      const addon = d.addon || {};
-      const apps = d.apps || [];
-      const appsOn = apps.filter((a) => a.enabled).length;
       const skills = d.skills || [];
       const commands = d.commands || [];
-
-      return [
-        loadingNote(),
-        setHeader("Connected apps", "allowed_apps"),
-        setGroup(
-          linkRow("Manage Home Assistant apps", appsOn ? `${appsOn} on · ${apps.length} installed` : `${apps.length} installed`, "apps")
-        ),
-        setHeader("MCP servers", "opencode mcp"),
-        setGroup(mcpRows),
-        errors.mcp ? setNote(errors.mcp, "error") : null,
-        h(
-          "div",
-          { class: "set-form" },
-          fieldLabel("mcp-name", "Add a server"),
-          draftInput("mcp-name", { placeholder: "Name, e.g. github" }),
-          draftInput("mcp-target", { placeholder: addon.enable_terminal_tab === false ? "https:// or http:// URL" : "Command, or https:// URL" }),
-          fieldLabel("mcp-headers", "Headers, one per line (optional)"),
-          draftInput("mcp-headers", { multiline: true, placeholder: "Authorization: Bearer …" }),
-          fieldLabel("mcp-env", "Environment, one KEY=value per line (optional)"),
-          draftInput("mcp-env", { multiline: true, placeholder: "GITHUB_TOKEN=…" }),
-          btn("Add server", addServer, { busy: isBusy("mcp_add") })
-        ),
-        setNote("The home-assistant server is added at start-up while “Connect Home Assistant MCP” is on."),
-
-        setHeader("Plugins", "opencode plugin"),
-        setGroup(pluginRows),
-        errors.plugins ? setNote(errors.plugins, "error") : null,
-
-        setHeader("Skills", "skills"),
-        setGroup(
-          skills.length
-            ? skills.map((s) => h("div", { class: "set-row" }, labelBlock(s.name, null, s.description)))
-            : h("div", { class: "set-row set-empty", text: errors.skills ? "Could not list skills." : "No skills installed." })
-        ),
-        errors.skills ? setNote(errors.skills, "error") : null,
-
-        setHeader("Commands", "commands"),
-        setGroup(
-          commands.length
-            ? commands.map((c) => h("div", { class: "set-row" }, labelBlock(c.name, null, c.description)))
-            : h("div", { class: "set-row set-empty", text: errors.commands ? "Could not list commands." : "No commands installed." })
-        ),
-        errors.commands ? setNote(errors.commands, "error") : null,
-
-        setHeader("Harness", "ha-harness"),
-        setGroup(
-          valueRow("Bundled plugin", harness.installed ? "Installed" : "Not installed", harness.pluginPath || "")
-        ),
-      ];
-    }
-
-    function renderSettingsApps() {
-      const d = sData();
       const addon = d.addon || {};
-      const apps = d.apps || [];
-      const errors = d.errors || {};
       const readOnlyNonAdmin = state.isAdmin === false;
       const addonLocked = !addon.available || readOnlyNonAdmin;
+      const expanded = state.settings.expanded || (state.settings.expanded = {});
 
+      const mcpRows = [
+        toggleRow("Home Assistant MCP", "ha_mcp", addon.ha_mcp !== false, (on) => addonUpdate({ ha_mcp: on }), {
+          disabled: addonLocked,
+          desc: "Built-in server for your home, connected at start-up.",
+        }),
+        ...mcp.map((s) =>
+          h(
+            "div",
+            { class: "set-row" },
+            labelBlock(s.name, null, [s.status || s.type, s.target, s.error].filter(Boolean).join(" · ")),
+            switchEl(s.enabled, `Enable ${s.name}`, (on) => settingsAction(on ? "mcp_enable" : "mcp_disable", { name: s.name }), isBusy("mcp_enable", s.name) || isBusy("mcp_disable", s.name)),
+            confirmBtn("mcp-rm:" + s.name, "Remove", () => settingsAction("mcp_remove", { name: s.name }), { cls: "compact", busy: isBusy("mcp_remove", s.name) })
+          )
+        ),
+      ];
+      if (!mcp.length) mcpRows.push(h("div", { class: "set-row set-empty", text: errors.mcp ? "Could not list MCP servers." : "No other MCP servers." }));
+
+      if (state.settings.sheet === "mcp") {
+        const addServer = () => {
+          const name = takeDraft("mcp-name");
+          const target = takeDraft("mcp-target");
+          const headers = takeDraft("mcp-headers").split("\n").map((x) => x.trim()).filter(Boolean);
+          const env = takeDraft("mcp-env").split("\n").map((x) => x.trim()).filter(Boolean);
+          if (!name || !target) {
+            state.settings.notice = { ok: false, text: "Enter a name and a command or URL." };
+            renderSettings();
+            return;
+          }
+          state.settings.sheet = null;
+          settingsAction("mcp_add", { name, target, headers, env });
+        };
+        const terminalOff = addon.enable_terminal_tab === false;
+        sheet(
+          "New MCP server",
+          h(
+            "div",
+            { class: "set-form" },
+            fieldLabel("mcp-name", "Name"),
+            draftInput("mcp-name", { placeholder: "github" }),
+            fieldLabel("mcp-target", terminalOff ? "URL" : "Command or URL", terminalOff ? "https:// or http://" : "A URL connects to a remote server; a command starts one here"),
+            draftInput("mcp-target", { placeholder: terminalOff ? "https://example.com/mcp" : "npx some-mcp-server, or https://…" }),
+            fieldLabel("mcp-headers", "Headers, one per line", "optional"),
+            draftInput("mcp-headers", { multiline: true, placeholder: "Authorization: Bearer …" }),
+            fieldLabel("mcp-env", "Environment, one KEY=value per line", "optional"),
+            draftInput("mcp-env", { multiline: true, placeholder: "GITHUB_TOKEN=…" }),
+            btn("Add server", addServer, { cls: "primary", busy: isBusy("mcp_add") })
+          )
+        );
+      }
+
+      const apps = d.apps || [];
       const appRows = apps.map((app) => {
-        const parts = [app.state === "started" ? "running" : app.state || "unknown"];
+        const parts = [app.state === "started" ? "Running" : app.state || "unknown"];
         if (app.version) parts.push("v" + app.version);
         if (app.mcp) {
-          if (app.enabled && app.mcp.wired) parts.push(`MCP wired (${app.mcp.name})`);
-          else if (app.enabled) parts.push(`MCP not wired (${app.mcp.name})`);
-          else parts.push(`auto-wires ${app.mcp.name} MCP`);
+          if (app.enabled && app.mcp.wired) parts.push(`MCP connected (${app.mcp.name})`);
+          else if (app.enabled) parts.push(`MCP not connected (${app.mcp.name})`);
+          else parts.push(`has ${app.mcp.name} MCP`);
         }
         return h(
           "div",
           { class: "set-row" },
           labelBlock(app.name, app.slug, parts.join(" · ")),
           app.enabled && (!app.mcp || !app.mcp.wired) && (app.mcp || app.state === "started")
-            ? btn("Check MCP", () => settingsAction("app_sync_mcp", { slug: app.slug }), {
+            ? btn("Find MCP", () => settingsAction("app_sync_mcp", { slug: app.slug }), {
                 cls: "compact",
                 disabled: addonLocked,
                 busy: isBusy("app_sync_mcp", app.slug),
@@ -1589,21 +1991,20 @@
             : null,
           switchEl(
             app.enabled,
-            `Enable ${app.name}`,
+            `Allow ${app.name}`,
             (on) => settingsAction("app_toggle", { slug: app.slug, enabled: on }),
             addonLocked || isBusy("app_toggle", app.slug)
           )
         );
       });
-
       if (!apps.length) {
         appRows.push(
           h("div", {
             class: "set-row set-empty",
             text: readOnlyNonAdmin
-              ? "Connected apps are managed by a Home Assistant administrator."
-              : addonLocked
-                ? "Connected apps are only available when running as a Home Assistant add-on."
+              ? "A Home Assistant administrator manages connected apps."
+              : !addon.available
+                ? "Only available when this runs as a Home Assistant add-on."
                 : errors.apps
                   ? "Could not list installed apps."
                   : "No other Home Assistant apps installed.",
@@ -1611,24 +2012,249 @@
         );
       }
 
+      const disclosure = (key, label, list, errorText, emptyText, describe) => {
+        const open = Boolean(expanded[key]);
+        const rows = [
+          h(
+            "button",
+            {
+              type: "button",
+              class: "set-row set-link set-disclosure" + (open ? " open" : ""),
+              "aria-expanded": open ? "true" : "false",
+              onclick: () => {
+                expanded[key] = !open;
+                renderSettings();
+              },
+            },
+            labelBlock(label),
+            h("span", { class: "set-value", text: String(list.length) }),
+            h("span", { class: "set-chevron", html: CHEVRON })
+          ),
+        ];
+        if (open) {
+          if (list.length) list.forEach((item) => rows.push(h("div", { class: "set-row set-sub" }, labelBlock(item.name, null, describe(item)))));
+          else rows.push(h("div", { class: "set-row set-sub set-empty", text: errorText || emptyText }));
+        }
+        return rows;
+      };
+
       return [
         loadingNote(),
-        setHeader("Home Assistant apps", "default off"),
+        setIntro("Extra tools OpenCode can use: MCP servers, your other Home Assistant apps, and what's installed in OpenCode."),
+        setHeader("MCP servers", readOnlyNonAdmin ? null : { label: "New server", onClick: () => openSheet("mcp") }),
+        setGroup(mcpRows),
+        errors.mcp ? setNote(errors.mcp, "error") : null,
+
+        setHeader("Home Assistant apps", {
+          label: "Refresh",
+          onClick: () => {
+            showToast("Refreshing apps…");
+            sendWS({ type: "settings_get" });
+          },
+        }),
         setGroup(appRows),
-        readOnlyNonAdmin
-          ? setNote("Signed in as a non-admin Home Assistant user. Enabling apps or syncing MCP integrations requires an administrator.")
-          : null,
         errors.apps ? setNote(errors.apps, "error") : null,
+        setNote("Apps start off. Turning one on lets OpenCode read its logs and start, stop or restart it, and connects its MCP server if it has one (ESPHome, ha-mcp, or a /api/mcp or /mcp endpoint). Turning it off removes that server."),
+
+        setHeader("Installed in OpenCode"),
+        setGroup(
+          disclosure("skills", "Skills", skills, errors.skills && "Could not list skills.", "No skills installed.", (s) => s.description),
+          disclosure("commands", "Commands", commands, errors.commands && "Could not list commands.", "No commands installed.", (c) => c.description),
+          disclosure("plugins", "Plugins", plugins, errors.plugins && "Could not list plugins.", "No plugins installed.", (p) =>
+            [p.status, p.version && "v" + p.version, p.source, p.description].filter(Boolean).join(" · ")
+          ),
+          valueRow("Bundled plugin", harness.installed ? "Installed" : "Not installed", null, harness.pluginPath || "Home Assistant harness")
+        ),
+        errors.skills ? setNote(errors.skills, "error") : null,
+        errors.commands ? setNote(errors.commands, "error") : null,
+        errors.plugins ? setNote(errors.plugins, "error") : null,
+      ];
+    }
+
+    function renderSettingsNotifications() {
+      const d = sData();
+      const addon = d.addon || {};
+      const errors = d.errors || {};
+      const locked = !addon.available;
+      const notifyDevices = notifyDevicesFor(d);
+      const selectedNotify = new Set(configuredNotifyServices(addon));
+      const toggleNotifyDevice = (service, on) => {
+        const target = normalizeNotifyService(service);
+        if (!target) return;
+        const current = configuredNotifyServices(addon);
+        const next = on
+          ? current.includes(target) ? current : [...current, target]
+          : current.filter((item) => item !== target);
+        addonUpdate({ notify_services: next, notify_service: "" });
+      };
+      const addNotifyService = () => {
+        const service = normalizeNotifyService(takeDraft("notify-service", ""));
+        if (!service) {
+          state.settings.notice = { ok: false, text: "Enter a notify service like notify.mobile_app_your_phone" };
+          renderSettings();
+          return;
+        }
+        state.settings.sheet = null;
+        toggleNotifyDevice(service, true);
+      };
+      const saveNotifyTitle = () => {
+        const title = takeDraft("notify-title", addon.notify_title || "OpenCode").slice(0, 100);
+        state.settings.sheet = null;
+        addonUpdate({ notify_title: title || "OpenCode" });
+      };
+
+      if (state.settings.sheet === "notify-service") {
+        sheet(
+          "Add a notify service",
+          h(
+            "div",
+            { class: "set-form" },
+            fieldLabel("notify-service", "Service name", "For a service not listed, e.g. notify.mobile_app_your_phone"),
+            draftInput("notify-service", { placeholder: "notify.mobile_app_your_phone", disabled: locked, onEnter: addNotifyService }),
+            btn("Add", addNotifyService, { cls: "primary", disabled: locked })
+          )
+        );
+      } else if (state.settings.sheet === "notify-title") {
+        sheet(
+          "Notification title",
+          h(
+            "div",
+            { class: "set-form" },
+            fieldLabel("notify-title", "Title"),
+            draftInput("notify-title", { initial: addon.notify_title || "OpenCode", placeholder: "OpenCode", mono: false, disabled: locked, onEnter: saveNotifyTitle }),
+            btn("Save", saveNotifyTitle, { cls: "primary", disabled: locked })
+          )
+        );
+      }
+
+      const deviceRows = notifyDevices.length
+        ? notifyDevices.map((device) =>
+            toggleRow(device.name, device.service, selectedNotify.has(device.service), (on) => toggleNotifyDevice(device.service, on), {
+              disabled: locked,
+              desc: device.description,
+            })
+          )
+        : [
+            h("div", {
+              class: "set-row set-empty",
+              text: errors.notify_services
+                ? `Could not load notification devices: ${errors.notify_services}`
+                : "No notify services found. Install the Companion App or add a notify service, then tap Find new devices.",
+            }),
+          ];
+
+      return [
+        loadingNote(),
+        setIntro("Get a Home Assistant notification when a chat finishes or needs you."),
+        locked ? setNote("Notification settings can only be changed when this runs as a Home Assistant add-on.") : null,
+        setHeader("Send to"),
+        setGroup(
+          ...deviceRows,
+          actionRow("Add a service by name", null, () => openSheet("notify-service"), "For a notify service not listed above", { disabled: locked })
+        ),
+        errors.notify_services ? setNote(errors.notify_services, "error") : null,
+        setHeader("Notify me when"),
+        setGroup(
+          toggleRow("A chat finishes", "notify_on_finish", addon.notify_on_finish !== false, (on) => addonUpdate({ notify_on_finish: on }), { disabled: locked }),
+          toggleRow("A chat fails", "notify_on_failure", addon.notify_on_failure !== false, (on) => addonUpdate({ notify_on_failure: on }), { disabled: locked }),
+          toggleRow("It needs an approval or answer", "notify_on_attention", addon.notify_on_attention !== false, (on) => addonUpdate({ notify_on_attention: on }), { disabled: locked })
+        ),
+        setHeader("Options"),
+        setGroup(
+          toggleRow("Only when I'm away", "notify_only_when_away", addon.notify_only_when_away !== false, (on) => addonUpdate({ notify_only_when_away: on }), {
+            disabled: locked,
+            desc: "Skip it while that chat is open on a screen.",
+          }),
+          actionRow("Title", addon.notify_title || "OpenCode", () => openSheet("notify-title"), null, { disabled: locked })
+        ),
         h(
           "div",
           { class: "set-actions" },
-          btn("Refresh apps", () => {
-            showToast("Refreshing apps…");
-            sendWS({ type: "settings_get" });
-          })
+          btn("Send a test", () => settingsAction("notify_test"), {
+            disabled: locked || selectedNotify.size === 0,
+            busy: isBusy("notify_test"),
+          }),
+          btn("Find new devices", () => sendWS({ type: "settings_get" }), { disabled: locked })
+        ),
+        setNote("Nothing arrived? Check the device allows Companion App notifications, and look for the notify service error in the Home Assistant logs."),
+      ];
+    }
+
+    function renderSettingsAppearance() {
+      return [
+        setHeader("Light or dark"),
+        segmented(
+          "Light or dark",
+          [
+            { value: "system", name: "System" },
+            { value: "light", name: "Light" },
+            { value: "dark", name: "Dark" },
+          ],
+          getThemePreference(),
+          (v) => {
+            setThemePreference(v);
+            renderSettings();
+          }
+        ),
+        setHeader("Theme"),
+        setGroup(
+          (UI_THEMES || []).map((t) =>
+            radioRow(t.label, t.desc, "", t.id === getUiThemeId(), () => {
+              setUiTheme(t.id);
+              renderSettings();
+            })
+          )
+        ),
+        setNote("Saved on this device only."),
+      ];
+    }
+
+    function renderSettingsVoice() {
+      const supported = isVoiceInputSupported();
+      return [
+        setGroup(
+          toggleRow(
+            "Dictation button",
+            "agy_voice_input",
+            getVoiceInputEnabled(),
+            (on) => {
+              setVoiceInputEnabled(on);
+              renderSettings();
+            },
+            {
+              disabled: !supported,
+              desc: "Shows a mic in the message box. Stops after you pause for 4 seconds, and never sends by itself.",
+            }
+          ),
+          h(
+            "div",
+            { class: "set-row" },
+            labelBlock("Language", "agy_voice_lang", `Listening for ${getEffectiveVoiceLang()}`),
+            h(
+              "select",
+              {
+                class: "set-select",
+                "aria-label": "Dictation language",
+                disabled: !supported,
+                onchange: (e) => {
+                  setVoiceLangPreference(e.target.value);
+                  renderSettings();
+                },
+              },
+              (VOICE_LANG_OPTIONS || []).map(([val, label]) =>
+                h("option", {
+                  value: val,
+                  selected: val === getVoiceLangPreference(),
+                  text: val === "" ? `${label} (${(typeof navigator !== "undefined" && navigator.language) || "en-US"})` : `${label} (${val})`,
+                })
+              )
+            )
+          )
         ),
         setNote(
-          "All apps start off by default. Enabling an app grants ha-api app access (info, logs, start, stop, restart) and automatically discovers MCP servers: ESPHome Device Builder (/api/mcp), ha-mcp (auto-detected from logs), and a generic /api/mcp or /mcp probe on exposed ports of other enabled apps. Disabling removes managed MCP entries."
+          supported
+            ? "Uses your browser's speech recognition (on-device on Apple devices; Google Speech on Chrome and Android). Audio never goes to this add-on or Home Assistant. Saved on this device only."
+            : "Not available here: speech recognition needs HTTPS (or localhost) and a supported browser. Your keyboard's own mic still works."
         ),
       ];
     }
@@ -1659,10 +2285,8 @@
       return rows;
     }
 
-    function renderSettingsAccount() {
+    function renderSettingsUsage() {
       const d = sData();
-      const addon = d.addon || {};
-      const conv = d.conversations || {};
       const errors = d.errors || {};
       const usage = state.settings.usage;
 
@@ -1671,9 +2295,7 @@
         usage.groups.forEach((g) => {
           const buckets = Array.isArray(g.buckets) ? g.buckets : [];
           if (!buckets.length && g.description) {
-            usageRows.push(
-              h("div", { class: "set-row" }, labelBlock(g.name || "Models", null, g.description))
-            );
+            usageRows.push(h("div", { class: "set-row" }, labelBlock(g.name || "Models", null, g.description)));
             return;
           }
           buckets.forEach((b) => {
@@ -1697,9 +2319,7 @@
         if (usage.opencode && usage.opencode.version) parts.push(`OpenCode ${usage.opencode.version}`);
         if (typeof usage.session.contextPct === "number") parts.push(`Context ${Math.round(usage.session.contextPct)}%`);
         if (usage.session.cost !== undefined) parts.push(`Cost $${Number(usage.session.cost).toFixed(4)}`);
-        usageRows.push(
-          h("div", { class: "set-row set-empty", text: parts.length ? parts.join(" · ") : "No usage data yet." })
-        );
+        usageRows.push(h("div", { class: "set-row set-empty", text: parts.length ? parts.join(" · ") : "No usage data yet." }));
       }
       const snapshotUsageRows = snapshotRows(d.usage || {});
       const snapshotStatsRows = snapshotRows(d.stats || {});
@@ -1708,265 +2328,136 @@
       }
       if (!usageRows.length) {
         usageRows.push(
-          h("div", { class: "set-row set-empty", text: state.settings.usageLoading ? "Loading usage…" : usage && (usage.description || usage.text) ? (usage.description || usage.text) : "Usage not loaded." })
+          h("div", {
+            class: "set-row set-empty",
+            text: state.settings.usageLoading
+              ? "Loading usage…"
+              : usage && (usage.description || usage.text)
+              ? usage.description || usage.text
+              : "Usage not loaded.",
+          })
         );
       }
 
-      const notifyDevices = notifyDevicesFor(d);
-      const selectedNotify = new Set(configuredNotifyServices(addon));
-      const toggleNotifyDevice = (service, on) => {
-        const target = normalizeNotifyService(service);
-        if (!target) return;
-        const current = configuredNotifyServices(addon);
-        const next = on
-          ? current.includes(target) ? current : [...current, target]
-          : current.filter((item) => item !== target);
-        addonUpdate({ notify_services: next, notify_service: "" });
-      };
-      const addNotifyService = () => {
-        const service = normalizeNotifyService(takeDraft("notify-service", ""));
-        if (!service) {
-          state.settings.notice = { ok: false, text: "Enter a notify service like notify.mobile_app_your_phone" };
-          renderSettings();
-          return;
-        }
-        toggleNotifyDevice(service, true);
-      };
-      const saveNotifyTitle = () => {
-        const title = takeDraft("notify-title", addon.notify_title || "OpenCode").slice(0, 100);
-        addonUpdate({ notify_title: title || "OpenCode" });
-      };
-      const notifyDeviceRows = notifyDevices.length
-        ? notifyDevices.map((device) =>
-            toggleRow(
-              device.name,
-              device.service,
-              selectedNotify.has(device.service),
-              (on) => toggleNotifyDevice(device.service, on),
-              { disabled: !addon.available, desc: device.description }
-            )
-          )
-        : [
-            h("div", {
-              class: "set-row set-empty",
-              text: errors.notify_services
-                ? `Could not load notification devices: ${errors.notify_services}`
-                : "No Home Assistant notify services found. Install the Companion App or add a notify service, then Refresh.",
-            }),
-          ];
-      const ageDraft = settingsDrafts["conv-age"] || "30d";
-
-      const tier = state.accountTier || (usage && usage.tier) || null;
-      const tierUpgrade = tier && typeof tier.upgradeUri === "string" && tier.upgradeUri.startsWith("https://") ? tier.upgradeUri : "";
-
       return [
         loadingNote(),
-        setHeader("Providers"),
-        setGroup(
-          h(
-            "div",
-            { class: "set-row" },
-            labelBlock("Providers", null, state.authRequired ? "Not connected" : "Connect API-key and sign-in providers to use their models."),
-            btn("Connect provider", openProvidersModal, { cls: "primary" })
-          ),
-          tier && tier.name
-            ? h(
-                "div",
-                { class: "set-row" },
-                labelBlock("Plan", tier.id || null, tier.name),
-                tierUpgrade
-                  ? h("a", { class: "text-btn", href: tierUpgrade, target: "_blank", rel: "noopener noreferrer", text: "Manage ↗" })
-                  : null
-              )
-            : null
-        ),
-
-        h("div", { class: "set-h" }, h("h2", { text: "Usage" }), h("button", { type: "button", class: "text-btn", text: "Refresh", onclick: () => { requestSettingsUsage(); renderSettings(); } })),
+        setHeader("Usage", {
+          label: "Refresh",
+          onClick: () => {
+            requestSettingsUsage();
+            renderSettings();
+          },
+        }),
         setGroup(usageRows),
-
-        setHeader("Statistics", "stats"),
+        errors.usage ? setNote(errors.usage, "error") : null,
+        setHeader("Statistics"),
         setGroup(
           snapshotStatsRows.length
             ? snapshotStatsRows
             : h("div", { class: "set-row set-empty", text: errors.stats ? "Could not load statistics." : "No statistics available." })
         ),
         errors.stats ? setNote(errors.stats, "error") : null,
-        errors.usage ? setNote(errors.usage, "error") : null,
+        setNote("Your provider plan is under Models & providers."),
+      ];
+    }
 
-        setHeader("OpenCode CLI", "opencode update"),
+    function renderSettingsUsers() {
+      if (state.isAdmin === false) return [];
+      const addon = sData().addon || {};
+      const addonLocked = !addon.available;
+      const allowedList = Array.isArray(addon.allowed_non_admin_users) ? addon.allowed_non_admin_users : [];
+      return [
+        loadingNote(),
+        setHeader("Chats"),
         setGroup(
-          h("div", { class: "set-row" }, labelBlock("Version", null, d.version ? d.version : errors.version || "Unknown"), btn("Update now", () => settingsAction("cli_update"), { busy: isBusy("cli_update") })),
-          toggleRow("Update on add-on start", "opencode_auto_update", addon.opencode_auto_update !== false, (on) => addonUpdate({ opencode_auto_update: on }), { disabled: !addon.available }),
-          h("button", { type: "button", class: "set-row set-link", onclick: () => runLocalSlashCommand("changelog") }, labelBlock("Release notes"), h("span", { class: "set-chevron", html: CHEVRON }))
-        ),
-
-        setHeader("Saved conversations"),
-        setGroup(
-          valueRow("Stored", conv.count ? `${conv.count}${conv.size ? " · " + conv.size : ""}` : "None"),
-          h("div", { class: "set-row" }, labelBlock("Compact idle", null, "Queues compaction for idle conversations."), btn("Compact", () => settingsAction("conversations_compact"), { busy: isBusy("conversations_compact") })),
-          h(
-            "div",
-            { class: "set-row" },
-            labelBlock("Delete older than"),
-            h(
-              "select",
-              {
-                class: "set-select",
-                "aria-label": "Delete conversations older than",
-                onchange: (e) => {
-                  settingsDrafts["conv-age"] = e.target.value;
-                },
-              },
-              [["7d", "7 days"], ["30d", "30 days"], ["90d", "90 days"], ["180d", "180 days"]].map(([v, t]) => h("option", { value: v, selected: v === ageDraft, text: t }))
-            ),
-            confirmBtn("conv-clean", "Delete", () => settingsAction("conversations_clean", { olderThan: settingsDrafts["conv-age"] || "30d" }), { cls: "danger compact", busy: isBusy("conversations_clean") })
-          )
-        ),
-
-        setHeader("Notifications", "notify_services"),
-        setGroup(...notifyDeviceRows),
-        setNote(
-          addon.available
-            ? "Pick one or more Home Assistant notification devices. Devices are discovered from Home Assistant automatically; tap Refresh after adding a new Companion App device."
-            : "Notification settings can only be changed when this runs as a Home Assistant add-on."
-        ),
-        errors.notify_services ? setNote(errors.notify_services, "error") : null,
-        setGroup(
-          toggleRow("Chat finished", "notify_on_finish", addon.notify_on_finish !== false, (on) => addonUpdate({ notify_on_finish: on }), { disabled: !addon.available }),
-          toggleRow("Chat failed", "notify_on_failure", addon.notify_on_failure !== false, (on) => addonUpdate({ notify_on_failure: on }), { disabled: !addon.available }),
-          toggleRow("Approval or answer needed", "notify_on_attention", addon.notify_on_attention !== false, (on) => addonUpdate({ notify_on_attention: on }), { disabled: !addon.available }),
-          toggleRow(
-            "Only when I'm not viewing the chat",
-            "notify_only_when_away",
-            addon.notify_only_when_away !== false,
-            (on) => addonUpdate({ notify_only_when_away: on }),
-            { disabled: !addon.available, desc: "Turn off to always notify, even while that chat is open on a screen." }
-          )
-        ),
-        setGroup(
-          h(
-            "div",
-            { class: "set-row set-field" },
-            fieldLabel("notify-title", "Notification title", "notify_title"),
-            h(
-              "div",
-              { class: "set-inline" },
-              draftInput("notify-title", {
-                initial: addon.notify_title || "OpenCode",
-                placeholder: "OpenCode",
-                disabled: !addon.available,
-                onEnter: saveNotifyTitle,
-              }),
-              btn("Save", saveNotifyTitle, { disabled: !addon.available })
-            )
-          ),
-          h(
-            "div",
-            { class: "set-row set-field" },
-            labelBlock("Custom notify service", "notify_service", "Not listed? Enter a service like notify.mobile_app_your_phone and tap Add."),
-            h(
-              "div",
-              { class: "set-inline" },
-              draftInput("notify-service", {
-                placeholder: "notify.mobile_app_your_phone",
-                disabled: !addon.available,
-                onEnter: addNotifyService,
-              }),
-              btn("Add", addNotifyService, { disabled: !addon.available })
-            )
-          )
-        ),
-        h(
-          "div",
-          { class: "set-actions" },
-          btn("Refresh devices", () => sendWS({ type: "settings_get" }), { disabled: !addon.available }),
-          btn("Send test", () => settingsAction("notify_test"), {
-            disabled: !addon.available || selectedNotify.size === 0,
-            busy: isBusy("notify_test"),
+          toggleRow("Separate chats per user", "per_user_chats", addon.per_user_chats === true, (on) => addonUpdate({ per_user_chats: on }), {
+            disabled: addonLocked,
+            desc: "Each Home Assistant user sees only their own chats. Takes effect now; it separates conversations, not files.",
           })
         ),
-        setNote("Send test uses saved settings. If nothing arrives, check that the device has Home Assistant Companion App notifications enabled and review Home Assistant logs for the notify service error."),
-
-        setHeader("Voice dictation"),
+        setHeader("Who can use OpenCode"),
         setGroup(
-          toggleRow(
-            "Voice dictation button",
-            "agy_voice_input",
-            getVoiceInputEnabled(),
-            (on) => {
-              setVoiceInputEnabled(on);
-              renderSettings();
-            },
-            {
-              disabled: !isVoiceInputSupported(),
-              desc: "Show a mic button in the composer (manual pause + 4s silence auto-stop; never auto-sends).",
-            }
-          ),
+          valueRow("Non-admin users", allowedList.length ? `${allowedList.length} allowed` : "Admins only", "allowed_non_admin_users"),
+          valueRow("Terminal tab", addon.enable_terminal_tab === false ? "Off" : "On", "enable_terminal_tab")
+        ),
+        setNote("Change these in Home Assistant: Settings → Apps → OpenCode HA → Configuration."),
+        ...renderModelRestrictions(),
+      ];
+    }
+
+    function renderSettingsStorage() {
+      const conv = sData().conversations || {};
+      const ageDraft = settingsDrafts["conv-age"] || "30d";
+      return [
+        loadingNote(),
+        setGroup(
+          valueRow("Stored", conv.count ? `${conv.count}${conv.size ? " · " + conv.size : ""}` : "None"),
           h(
             "div",
             { class: "set-row" },
-            labelBlock("Dictation language", "agy_voice_lang", `Currently expecting: ${getEffectiveVoiceLang()}`),
+            labelBlock("Compact idle chats", null, "Summarises idle conversations to save space."),
+            btn("Compact", () => settingsAction("conversations_compact"), { busy: isBusy("conversations_compact") })
+          ),
+          h(
+            "div",
+            { class: "set-row set-row-wrap" },
+            labelBlock("Delete chats older than"),
             h(
-              "select",
-              {
-                class: "set-select",
-                "aria-label": "Dictation language",
-                disabled: !isVoiceInputSupported(),
-                onchange: (e) => {
-                  setVoiceLangPreference(e.target.value);
-                  renderSettings();
+              "div",
+              { class: "set-row-actions" },
+              h(
+                "select",
+                {
+                  class: "set-select",
+                  "aria-label": "Delete conversations older than",
+                  onchange: (e) => {
+                    settingsDrafts["conv-age"] = e.target.value;
+                  },
                 },
-              },
-              VOICE_LANG_OPTIONS.map(([val, label]) =>
-                h("option", {
-                  value: val,
-                  selected: val === getVoiceLangPreference(),
-                  text: val === "" ? `${label} (${(typeof navigator !== "undefined" && navigator.language) || "en-US"})` : `${label} (${val})`,
-                })
-              )
+                [["7d", "7 days"], ["30d", "30 days"], ["90d", "90 days"], ["180d", "180 days"]].map(([v, t]) => h("option", { value: v, selected: v === ageDraft, text: t }))
+              ),
+              confirmBtn("conv-clean", "Delete", () => settingsAction("conversations_clean", { olderThan: settingsDrafts["conv-age"] || "30d" }), { cls: "danger compact", busy: isBusy("conversations_clean") })
             )
           )
         ),
-        setNote(
-          isVoiceInputSupported()
-            ? "Uses browser SpeechRecognition (on-device on Apple devices; Google Speech on Chrome/Android). Audio is never sent to this add-on or Home Assistant. Dictated text stays in the prompt box until you press Send."
-            : "Unavailable in this browser or context — SpeechRecognition requires HTTPS (or localhost) and a supported browser. Your device keyboard's built-in mic still works."
-        ),
+        setNote("Deleting can't be undone."),
+      ];
+    }
 
-        setHeader("Appearance"),
-        segmented(
-          "Appearance",
-          [
-            { value: "system", name: "System" },
-            { value: "light", name: "Light" },
-            { value: "dark", name: "Dark" },
-          ],
-          getThemePreference(),
-          (v) => {
-            setThemePreference(v);
-            renderSettings();
-          }
-        ),
-        setHeader("Theme"),
+    function renderSettingsUpdates() {
+      const d = sData();
+      const addon = d.addon || {};
+      const errors = d.errors || {};
+      return [
+        loadingNote(),
+        setHeader("OpenCode"),
         setGroup(
-          UI_THEMES.map((t) =>
-            radioRow(t.label, t.desc, t.id, t.id === getUiThemeId(), () => {
-              setUiTheme(t.id);
-              renderSettings();
-            })
-          )
+          h(
+            "div",
+            { class: "set-row" },
+            labelBlock("Version", null, d.version ? d.version : errors.version || "Unknown"),
+            btn("Update now", () => settingsAction("cli_update"), { busy: isBusy("cli_update") })
+          ),
+          toggleRow("Update on add-on start", "opencode_auto_update", addon.opencode_auto_update !== false, (on) => addonUpdate({ opencode_auto_update: on }), { disabled: !addon.available }),
+          actionRow("Release notes", null, () => runLocalSlashCommand("changelog"))
         ),
-
-        h(
-          "div",
-          { class: "set-actions" },
-          btn("Restart OpenCode", () => {
-            showToast("Restarting OpenCode…");
-            sendWS({ type: "restart_acp" });
-          }, { cls: "danger" }),
-          addon.available ? confirmBtn("addon-restart", "Restart add-on", () => settingsAction("addon_restart"), { busy: isBusy("addon_restart") }) : null
+        setHeader("Restart"),
+        setGroup(
+          h(
+            "div",
+            { class: "set-row" },
+            labelBlock("Restart OpenCode", null, "Stops the running turn and reloads its configuration."),
+            btn("Restart", restartOpenCode, { cls: "danger" })
+          ),
+          addon.available
+            ? h(
+                "div",
+                { class: "set-row" },
+                labelBlock("Restart add-on", null, "Applies changed add-on options. The app reconnects by itself."),
+                confirmBtn("addon-restart", "Restart", () => settingsAction("addon_restart"), { busy: isBusy("addon_restart") })
+              )
+            : null
         ),
-        setNote("Restarting OpenCode stops the running turn and reloads its configuration."),
       ];
     }
 

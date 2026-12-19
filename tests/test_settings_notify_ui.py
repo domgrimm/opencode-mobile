@@ -80,7 +80,7 @@ const state = {
   authRequired: false,
   workingDir: '/homeassistant',
   settings: {
-    page: 'account',
+    page: 'notifications',
     busy: {},
     data: {
       addon: {
@@ -165,15 +165,19 @@ function switchByLabel(label) {
   )[0];
 }
 
-function rowContaining(el) {
-  return findAll(
-    settingsBody,
-    (row) => row.className === 'set-row set-field' && findAll(row, (x) => x === el).length > 0
-  )[0];
+function textOf(node) {
+  if (!node || typeof node !== 'object') return node ? String(node) : '';
+  let out = node.textContent ? String(node.textContent) : '';
+  for (const c of (node.children || [])) out += ' ' + textOf(c);
+  return out.replace(/\s+/g, ' ').trim();
 }
 
 function buttonByText(root, text) {
   return findAll(root, (el) => el.tagName === 'BUTTON' && el.textContent === text)[0];
+}
+
+function buttonStartingWith(text) {
+  return findAll(settingsBody, (el) => el.tagName === 'BUTTON' && textOf(el).startsWith(text))[0];
 }
 
 ctrl.renderSettings();
@@ -191,22 +195,25 @@ iphoneSwitch.trigger('click');
 switchByLabel('Mobile app · Legacy').trigger('click');
 
 // Event toggle.
-switchByLabel('Chat finished').trigger('click');
+switchByLabel('A chat finishes').trigger('click');
 
-// Notification title save.
+// Notification title save: the Title row opens a sheet.
+buttonStartingWith('Title').trigger('click');
 const titleInput = findAll(settingsBody, (el) => el.attributes && el.attributes.id === 'set-notify-title')[0];
 titleInput.value = 'Home Bot';
 titleInput.trigger('input');
-buttonByText(rowContaining(titleInput), 'Save').trigger('click');
+buttonByText(settingsBody, 'Save').trigger('click');
+if (state.settings.sheet) throw new Error('title sheet should close after saving');
 
-// Manual custom service add.
+// Manual custom service add, also in a sheet.
+buttonStartingWith('Add a service by name').trigger('click');
 const customInput = findAll(settingsBody, (el) => el.attributes && el.attributes.id === 'set-notify-service')[0];
 customInput.value = 'notify.mobile_app_custom';
 customInput.trigger('input');
-buttonByText(rowContaining(customInput), 'Add').trigger('click');
+buttonByText(settingsBody, 'Add').trigger('click');
 
 // Send test action.
-buttonByText(settingsBody, 'Send test').trigger('click');
+buttonByText(settingsBody, 'Send a test').trigger('click');
 
 console.log(JSON.stringify(sent));
 """

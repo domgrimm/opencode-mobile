@@ -182,24 +182,31 @@ function baseState(page, data, extra = {}) {
   };
 }
 
-// --- Permissions page: rule objects, presets off by default, add/remove ---
+// --- Permissions page: new-chat mode, presets off by default; rules sub-page with add/remove sheet ---
 {
   const existing = { action: 'shell', resource: 'ha core check *', effect: 'allow' };
   const state = baseState('permissions', {
     opencode: { permissions: [existing] },
-    addon: { available: true, allow_full_auto: true, working_directory: '/homeassistant' },
+    addon: { available: true, allow_full_auto: true, working_directory: '/homeassistant', execution_mode: 'default' },
   });
   const { ctrl, sent, settingsBody } = makeController(state);
   ctrl.renderSettings();
-  const text = bodyText(settingsBody);
-  assert(text.includes('shell: ha core check * → allow'), text);
-  assert(text.includes('The add-on always asks before commands and edits unless a rule here allows them; some guardrails cannot be overridden.'), text);
+  let text = bodyText(settingsBody);
   assert(text.includes('Auto mode is enabled in the Home Assistant app configuration by allow_full_auto.'), text);
-  for (const removed of ['Terminal sandbox', 'Extra directories', 'Trusted workspaces', 'Access outside workspace', 'Offer Turbo']) {
+  for (const needle of ['New chats start in', 'Ask first', 'Accept edits', 'Plan', 'Allow without asking', 'Guardrails', 'Safety checks', 'Back up YAML before edits', 'Working folder', 'Custom rules']) {
+    assert(text.includes(needle), needle);
+  }
+  for (const removed of ['Terminal sandbox', 'Extra directories', 'Trusted workspaces', 'Access outside workspace', 'Offer Turbo', 'execution_mode']) {
     assert(!text.includes(removed), removed);
   }
 
-  const preset = switchByLabel(settingsBody, 'Read files in workspace');
+  // Mode for new chats (an add-on option) now lives here.
+  const plan = findAll(settingsBody, (el) => el.attributes && el.attributes.role === 'radio' && textOf(el).includes('Only reads'))[0];
+  assert(plan, 'plan radio missing');
+  plan.trigger('click');
+  assert.deepStrictEqual(sent[sent.length - 1], { type: 'settings_update', scope: 'addon', patch: { execution_mode: 'plan' } });
+
+  const preset = switchByLabel(settingsBody, 'Read workspace files');
   assert(preset, 'read preset missing');
   assert.strictEqual(preset.attributes['aria-checked'], 'false');
   preset.trigger('click');
@@ -211,15 +218,22 @@ function baseState(page, data, extra = {}) {
     { action: 'read', resource: '/homeassistant/*', effect: 'allow' },
   ]);
 
+  // Advanced › Custom rules opens the sub-page; back returns to Permissions.
+  findAll(settingsBody, (el) => el.tagName === 'BUTTON' && textOf(el).trim().startsWith('Custom rules'))[0].trigger('click');
+  assert.strictEqual(state.settings.page, 'rules');
+  text = bodyText(settingsBody);
+  assert(text.includes('Run a command') && text.includes('ha core check *') && text.includes('allow'), text);
+  assert(text.includes("some guardrails can't be overridden"), text);
+
+  assert(!findAll(settingsBody, (el) => el.attributes && el.attributes.id === 'set-rule-action')[0], 'rule form should start closed');
+  buttonByText(settingsBody, 'New rule').trigger('click');
   const actionSelect = findAll(settingsBody, (el) => el.attributes && el.attributes.id === 'set-rule-action')[0];
-  const effectSelect = findAll(settingsBody, (el) => el.attributes && el.attributes.id === 'set-rule-effect')[0];
-  assert(actionSelect && effectSelect, 'rule form selects missing');
+  assert(actionSelect, 'rule sheet missing');
   const actionValues = actionSelect.children.map((o) => o.value);
   assert(actionValues.includes('shell') && actionValues.includes('ha_api') && actionValues.includes('opencode_read_mcp_resource'));
   actionSelect.value = 'webfetch';
   actionSelect.trigger('change');
-  effectSelect.value = 'deny';
-  effectSelect.trigger('change');
+  buttonByText(settingsBody, 'Deny').trigger('click');
   const resourceInput = findAll(settingsBody, (el) => el.attributes && el.attributes.id === 'set-rule-resource')[0];
   resourceInput.value = 'https://example.com/*';
   resourceInput.trigger('input');
@@ -230,12 +244,63 @@ function baseState(page, data, extra = {}) {
     { action: 'read', resource: '/homeassistant/*', effect: 'allow' },
     { action: 'webfetch', resource: 'https://example.com/*', effect: 'deny' },
   ]);
+  assert(!state.settings.sheet, 'rule sheet should close after adding');
 
   const removeBtn = findAll(settingsBody, (el) => el.tagName === 'BUTTON' && String(el.attributes['aria-label'] || '').startsWith('Remove rule'))[0];
   removeBtn.trigger('click');
   msg = sent[sent.length - 1];
   assert.strictEqual(msg.scope, 'opencode');
   assert.strictEqual(msg.patch.permissions.length, 2);
+
+  // Back closes an open sheet first, then goes to the parent page, then home.
+  buttonByText(settingsBody, 'New rule').trigger('click');
+  assert.strictEqual(state.settings.sheet, 'rule');
+  ctrl.settingsGoBack();
+  assert.strictEqual(state.settings.sheet, null);
+  assert.strictEqual(state.settings.page, 'rules');
+  ctrl.settingsGoBack();
+  assert.strictEqual(state.settings.page, 'permissions');
+  ctrl.settingsGoBack();
+  assert.strictEqual(state.settings.page, 'index');
+}
+
+// --- Settings home: grouped pages with summaries, search, and old page names ---
+{
+  const state = baseState('index', {
+    mcp: [{ name: 'github', status: 'connected', enabled: true }],
+    skills: [{ name: 'ha-automations' }],
+  });
+  const { ctrl, settingsBody } = makeController(state);
+  ctrl.renderSettings();
+  let text = bodyText(settingsBody);
+  for (const needle of ['This chat', 'OpenCode', 'Home Assistant', 'On this device', 'System', 'Models & providers', 'Permissions & safety', 'Tools & extensions', '1 MCP server', 'Home health', 'Notifications', 'Appearance', 'Usage & plan', 'Users & access', 'Saved chats', 'Updates & restart', 'Terminal', 'Slash commands']) {
+    assert(text.includes(needle), needle);
+  }
+  const search = findAll(settingsBody, (el) => el.attributes && el.attributes.id === 'set-search-index')[0];
+  search.value = 'esphome';
+  search.trigger('input');
+  text = bodyText(findAll(settingsBody, (el) => el.className === 'set-page set-page-index')[0]);
+  assert(text.includes('Tools & extensions') && !text.includes('Backups'), text);
+  search.value = 'notify_title';
+  search.trigger('input');
+  text = bodyText(findAll(settingsBody, (el) => el.className === 'set-page set-page-index')[0]);
+  assert(text.includes('Notifications'), text);
+  state.settings.searchQuery = '';
+
+  ctrl.openSettings('integrations');
+  assert.strictEqual(state.settings.page, 'tools');
+  ctrl.openSettings('account');
+  assert.strictEqual(state.settings.page, 'index');
+
+  const nonAdminState = baseState('index', {}, { isAdmin: false });
+  const nonAdmin = makeController(nonAdminState);
+  nonAdmin.ctrl.renderSettings();
+  text = bodyText(nonAdmin.settingsBody);
+  for (const hidden of ['Home health', 'Backups', 'Scheduled prompts', 'Users & access', 'Terminal']) {
+    assert(!text.includes(hidden), hidden);
+  }
+  nonAdmin.ctrl.openSettings('backups');
+  assert.strictEqual(nonAdminState.settings.page, 'index');
 }
 
 // --- Model and effort page uses provider/model#variant for opencode.model ---
@@ -272,28 +337,58 @@ function baseState(page, data, extra = {}) {
   });
 }
 
-// --- Integrations page uses real snapshot sections and removes unsupported controls ---
+// --- Tools page uses real snapshot sections and removes unsupported controls ---
 {
-  const state = baseState('integrations', {
+  const state = baseState('tools', {
+    addon: { available: true, ha_mcp: true },
     mcp: [{ name: 'home-assistant', status: 'connected', enabled: true, target: 'Home Assistant' }],
     plugins: [{ name: 'ha-harness', status: 'active', enabled: true, source: '/data/plugin.ts' }],
     skills: [{ name: 'ha-automations', description: 'Build automations' }],
     commands: [{ name: 'review', description: 'Review code' }],
+    apps: [{ slug: 'esphome', name: 'ESPHome Device Builder', state: 'started', enabled: false }],
   });
-  const { ctrl, settingsBody } = makeController(state);
+  const { ctrl, sent, settingsBody } = makeController(state);
   ctrl.renderSettings();
-  const text = bodyText(settingsBody);
-  for (const needle of ['home-assistant', 'ha-harness', 'ha-automations', 'Build automations', 'review', 'Review code', 'Bundled plugin', 'Installed', '/data/.config/opencode/plugins/ha-harness']) {
+  let text = bodyText(settingsBody);
+  for (const needle of ['MCP servers', 'Home Assistant MCP', 'home-assistant', 'Home Assistant apps', 'ESPHome Device Builder', 'Installed in OpenCode', 'Skills', 'Bundled plugin', 'Installed', '/data/.config/opencode/plugins/ha-harness']) {
     assert(text.includes(needle), needle);
   }
-  for (const removed of ['Install from a folder', 'Uninstall', 'Hooks', 'hooks.json', 'gemini']) {
+  // Read-only lists start folded and open on tap.
+  assert(!text.includes('Build automations'), 'skills should start folded');
+  for (const label of ['Skills', 'Commands', 'Plugins']) {
+    findAll(settingsBody, (el) => el.tagName === 'BUTTON' && el.attributes['aria-expanded'] && textOf(el).trim().startsWith(label))[0].trigger('click');
+  }
+  text = bodyText(settingsBody);
+  for (const needle of ['ha-automations', 'Build automations', 'review', 'Review code', 'ha-harness']) {
+    assert(text.includes(needle), needle);
+  }
+  for (const removed of ['Install from a folder', 'Uninstall', 'Hooks', 'hooks.json', 'gemini', 'allowed_apps']) {
     assert(!text.includes(removed), removed);
   }
+
+  switchByLabel(settingsBody, 'Home Assistant MCP').trigger('click');
+  assert.deepStrictEqual(sent[sent.length - 1], { type: 'settings_update', scope: 'addon', patch: { ha_mcp: false } });
+  switchByLabel(settingsBody, 'Allow ESPHome Device Builder').trigger('click');
+  assert.deepStrictEqual(sent[sent.length - 1], { type: 'settings_action', action: 'app_toggle', args: { slug: 'esphome', enabled: true } });
+
+  buttonByText(settingsBody, 'New server').trigger('click');
+  const name = findAll(settingsBody, (el) => el.attributes && el.attributes.id === 'set-mcp-name')[0];
+  name.value = 'github';
+  name.trigger('input');
+  const target = findAll(settingsBody, (el) => el.attributes && el.attributes.id === 'set-mcp-target')[0];
+  target.value = 'https://example.com/mcp';
+  target.trigger('input');
+  buttonByText(settingsBody, 'Add server').trigger('click');
+  assert.deepStrictEqual(sent[sent.length - 1], {
+    type: 'settings_action',
+    action: 'mcp_add',
+    args: { name: 'github', target: 'https://example.com/mcp', headers: [], env: [] },
+  });
 }
 
-// --- Account page renders snapshot usage/stats and real add-on fields ---
+// --- Usage and Updates pages render snapshot usage/stats and real add-on fields ---
 {
-  const state = baseState('account', {
+  const state = baseState('usage', {
     addon: { available: true, opencode_auto_update: false },
     usage: { go: { rolling: { percent: 25 } } },
     stats: { sessions: 2, prompts: 3, cost: 1.5 },
@@ -301,21 +396,26 @@ function baseState(page, data, extra = {}) {
   });
   const { ctrl, settingsBody } = makeController(state);
   ctrl.renderSettings();
-  const text = bodyText(settingsBody);
+  let text = bodyText(settingsBody);
   for (const needle of ['rolling', 'percent', '25', 'sessions', '2', 'prompts', '3', 'cost', '1.5']) {
     assert(text.includes(needle), needle);
   }
   for (const removed of ['Remote control', 'Terminal colour scheme', 'colorScheme']) {
     assert(!text.includes(removed), removed);
   }
+  ctrl.openSettings('updates');
   const autoToggle = switchByLabel(settingsBody, 'Update on add-on start');
   assert(autoToggle);
   assert.strictEqual(autoToggle.attributes['aria-checked'], 'false');
+  text = bodyText(settingsBody);
+  for (const needle of ['Update now', 'Release notes', 'Restart OpenCode', 'Restart add-on']) {
+    assert(text.includes(needle), needle);
+  }
 }
 
-// --- Admin-only scheduled prompts section on the Home Assistant page ---
+// --- Admin-only Scheduled prompts page with its add/edit sheet ---
 {
-  const state = baseState('home', {});
+  const state = baseState('automations', {});
   state.settings.automations = [{
     id: 'aut_1',
     name: 'Morning summary',
@@ -329,7 +429,7 @@ function baseState(page, data, extra = {}) {
     lastOutcome: 'fired',
   }];
   const { ctrl, sent, settingsBody } = makeController(state);
-  ctrl.openSettings('home');
+  ctrl.openSettings('automations');
   ctrl.renderSettings();
   assert(sent.some((m) => m.type === 'automations_list'), 'automations_list not requested');
   let text = bodyText(settingsBody);
@@ -338,6 +438,9 @@ function baseState(page, data, extra = {}) {
   }
   buttonByText(settingsBody, 'Pause').trigger('click');
   assert.deepStrictEqual(sent[sent.length - 1], { type: 'automation_pause', id: 'aut_1' });
+
+  assert(!findAll(settingsBody, (el) => el.attributes && el.attributes.id === 'set-automation-name')[0], 'form should start closed');
+  buttonByText(settingsBody, 'New scheduled prompt').trigger('click');
 
   findAll(settingsBody, (el) => el.attributes && el.attributes.id === 'set-automation-name')[0].value = 'Weekly check';
   findAll(settingsBody, (el) => el.attributes && el.attributes.id === 'set-automation-name')[0].trigger('input');
@@ -352,6 +455,9 @@ function baseState(page, data, extra = {}) {
     trigger: { type: 'cron', cron: '0 9 * * 1' },
     prompt: 'Weekly check prompt',
   });
+  assert(!state.settings.sheet, 'sheet should close after adding');
+
+  buttonByText(settingsBody, 'New scheduled prompt').trigger('click');
 
   const triggerType = findAll(settingsBody, (el) => el.attributes && el.attributes.id === 'set-automation-trigger-type')[0];
   triggerType.value = 'every';
@@ -385,10 +491,10 @@ function baseState(page, data, extra = {}) {
   assert.strictEqual(sent[sent.length - 1].prompt, 'Updated prompt');
   assert.deepStrictEqual(sent[sent.length - 1].trigger, { type: 'cron', cron: '0 9 * * *' });
 
-  const nonAdminState = baseState('home', {});
+  const nonAdminState = baseState('automations', {});
   nonAdminState.isAdmin = false;
   const nonAdmin = makeController(nonAdminState);
-  nonAdmin.ctrl.openSettings('home');
+  nonAdmin.ctrl.openSettings('automations');
   nonAdmin.ctrl.renderSettings();
   assert(!bodyText(nonAdmin.settingsBody).includes('Scheduled prompts'), 'non-admin saw scheduled prompts');
 }
