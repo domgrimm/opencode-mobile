@@ -486,12 +486,21 @@
     function noticeBlock() {
       const out = [];
       const n = state.settings.notice;
-      if (n && !n.ok) {
+      if (n) {
+        const text = String(n.text || "");
+        const body =
+          text.includes("\n") || text.length > 120
+            ? h("pre", {
+                class: "set-mono-text",
+                style: "flex:1; margin:0; white-space:pre-wrap; overflow:auto; max-height:240px;",
+                text,
+              })
+            : h("span", { text });
         out.push(
           h(
             "div",
-            { class: "set-notice error", role: "alert" },
-            h("span", { text: n.text }),
+            { class: "set-notice" + (n.ok ? "" : " error"), role: n.ok ? "status" : "alert" },
+            body,
             h("button", { type: "button", class: "text-btn", text: "Dismiss", onclick: () => { state.settings.notice = null; renderSettings(); } })
           )
         );
@@ -968,6 +977,22 @@
       ];
     }
 
+    function renderHaDiagnostics() {
+      return [
+        setHeader("Home Assistant diagnostics", "read-only · zero tokens"),
+        setGroup(
+          h(
+            "div",
+            { class: "set-actions" },
+            btn("Check configuration", () => settingsAction("ha_check"), { busy: isBusy("ha_check") }),
+            btn("Show recent errors", () => settingsAction("ha_log"), { busy: isBusy("ha_log") }),
+            btn("List unavailable entities", () => settingsAction("ha_unavailable"), { busy: isBusy("ha_unavailable") })
+          )
+        ),
+        setNote("Runs read-only Home Assistant checks through ha-api using the Supervisor token. No model tokens are used."),
+      ];
+    }
+
     function renderSettingsIndex() {
       const d = sData();
       const opencode = d.opencode || {};
@@ -1078,6 +1103,7 @@
         ...(readOnlyNonAdmin ? [] : renderCustomProviders()),
         ...(readOnlyNonAdmin ? [] : renderModelRestrictions()),
         ...(readOnlyNonAdmin ? [] : renderAutomations()),
+        ...(readOnlyNonAdmin ? [] : renderHaDiagnostics()),
 
         setHeader("Account & system"),
         setGroup(

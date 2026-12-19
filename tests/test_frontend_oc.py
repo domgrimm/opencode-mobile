@@ -237,6 +237,23 @@ class CustomProvidersTests(unittest.TestCase):
         self.assertIn("...(readOnlyNonAdmin ? [] : renderCustomProviders())", settings)
 
 
+class HaDiagnosticsTests(unittest.TestCase):
+    def test_ha_diagnostics_section_and_actions(self) -> None:
+        settings = read(SETTINGS_JS)
+        for needle in (
+            "function renderHaDiagnostics()",
+            'setHeader("Home Assistant diagnostics", "read-only · zero tokens")',
+            'btn("Check configuration", () => settingsAction("ha_check")',
+            'btn("Show recent errors", () => settingsAction("ha_log")',
+            'btn("List unavailable entities", () => settingsAction("ha_unavailable")',
+            "setNote(",
+            "h(\"pre\"",
+            "white-space:pre-wrap",
+            "...(readOnlyNonAdmin ? [] : renderHaDiagnostics())",
+        ):
+            self.assertIn(needle, settings)
+
+
 class ScheduledPromptsTests(unittest.TestCase):
     def test_scheduled_prompts_section_commands_and_event(self) -> None:
         settings = read(SETTINGS_JS)

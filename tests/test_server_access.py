@@ -262,6 +262,7 @@ class IngressAccessControlTests(unittest.IsolatedAsyncioTestCase):
             {"type": "settings_update", "scope": "opencode", "patch": {"snapshots": False}},
             {"type": "settings_update", "scope": "custom_providers", "patch": {}},
             {"type": "settings_action", "action": "remote_start"},
+            {"type": "settings_action", "action": "ha_check", "args": {}},
             {"type": "restart_acp"},
             {"type": "start_login"},
             {"type": "providers_list"},

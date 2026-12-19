@@ -834,6 +834,30 @@ class SettingsManager:
     # Actions
     # ------------------------------------------------------------------
 
+    async def _ha_cli(self, args: list[str], timeout: float = 60.0) -> str:
+        """Run the fixed-argv ha-api helper and return its cleaned output."""
+        proc = await asyncio.create_subprocess_exec(
+            "ha-api",
+            *args,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        try:
+            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout)
+        except asyncio.TimeoutError:
+            proc.kill()
+            await proc.wait()
+            raise SettingsError(f"ha-api {' '.join(args)} timed out") from None
+        out = _clean_output((stdout or b"").decode("utf-8", "replace"))
+        err = _clean_output((stderr or b"").decode("utf-8", "replace"))
+        if proc.returncode:
+            detail = (err or out)[:1024]
+            raise SettingsError(detail or f"ha-api {' '.join(args)} exited with code {proc.returncode}")
+        text = "\n".join(part for part in (out, err) if part)
+        if len(text) > 8192:
+            text = text[:8192].rstrip() + "\n…"
+        return text
+
     async def run_action(self, action: str, args: dict[str, Any] | None = None) -> str:
         """Run one allow-listed change. Returns a short message for the UI."""
         args = args or {}
@@ -854,6 +878,36 @@ class SettingsManager:
                     msg = result.get("message") if isinstance(result, dict) else None
                     raise SettingsError(str(msg or "Could not send test notification"))
                 return str(result.get("message") or "Test notification sent")
+
+            if action in ("ha_check", "ha_log", "ha_unavailable"):
+                if not self.supervisor_token:
+                    raise SettingsError(
+                        "Home Assistant diagnostics need homeassistant_api enabled in the add-on configuration."
+                    )
+                if action == "ha_check":
+                    out = await self._ha_cli(["check"])
+                    try:
+                        parsed = json.loads(out)
+                    except ValueError:
+                        parsed = None
+                    if isinstance(parsed, dict):
+                        valid = str(parsed.get("result") or "").strip().lower() == "valid"
+                    else:
+                        valid = bool(re.search(r'"result"\s*:\s*"valid"', out))
+                    if valid:
+                        return "Configuration is valid."
+                    return out or "Could not validate the Home Assistant configuration."
+                if action == "ha_log":
+                    out = await self._ha_cli(["logs", "--tail", "30"])
+                    return out or "No recent error-log lines."
+                out = await self._ha_cli(["states"])
+                rows = []
+                for line in out.splitlines():
+                    # ha-api states emits TSV internally, but the human formatter turns tabs into spaces.
+                    cols = line.split("\t") if "\t" in line else line.split()
+                    if len(cols) >= 2 and cols[1].strip() in ("unavailable", "unknown"):
+                        rows.append(line.rstrip())
+                return "\n".join(rows) if rows else "No unavailable or unknown entities."
 
             if action in ("mcp_enable", "mcp_disable"):
                 name = name_arg()

@@ -79,6 +79,18 @@ The report runs in `working_directory` (default `/homeassistant`). Failures are 
 
 ---
 
+## Home Assistant diagnostics
+
+Administrators can run three read-only checks from **Settings → Home Assistant diagnostics**:
+
+- **Check configuration** validates the Home Assistant configuration (`ha-api check`).
+- **Show recent errors** shows the last 30 lines of the Home Assistant core error log (`ha-api logs --tail 30`).
+- **List unavailable entities** lists entities whose state is `unavailable` or `unknown` (`ha-api states`).
+
+These run directly through the `ha-api` helper using the same Supervisor token as the notifier (`homeassistant_api: true`). They are admin-only, make no changes to Home Assistant, and use no model tokens.
+
+---
+
 ## Scheduled Prompts
 
 Administrators can create recurring prompts in **Settings → Scheduled prompts**. Each scheduled prompt is stored in OpenCode's own automations scheduler and runs a prompt action on either:
