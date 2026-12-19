@@ -217,7 +217,11 @@ def _opencode_go_tokens() -> list[dict[str, str]]:
     cfg_dirs.append(Path("/data/.config/opencode"))
     for cfg_dir in cfg_dirs:
         cfg_file = cfg_dir / "opencode.json"
-        if not cfg_file.is_file():
+        try:
+            present = cfg_file.is_file()
+        except OSError:
+            present = False
+        if not present:
             continue
         try:
             cfg = json.loads(cfg_file.read_text(encoding="utf-8"))
@@ -250,7 +254,11 @@ def _opencode_go_tokens() -> list[dict[str, str]]:
             key = str(db_path.resolve())
         except Exception:
             key = str(db_path)
-        if key in seen_dbs or not db_path.is_file():
+        try:
+            present = db_path.is_file()
+        except OSError:
+            present = False
+        if key in seen_dbs or not present:
             continue
         seen_dbs.add(key)
         try:
