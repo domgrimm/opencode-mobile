@@ -287,8 +287,39 @@ class ProviderLoginTests(unittest.IsolatedAsyncioTestCase):
             r for r in self.fake.requests
             if r[1] == "/api/integration/openai/connect/oauth/att-2/complete"
         ]
-        self.assertEqual(complete_calls[0][2], {"code": "http://localhost/cb?code=abc"})
+        self.assertEqual(complete_calls[0][2], {"code": "abc"})
         self._assert_last_event("success")
+
+    async def test_oauth_redirect_url_reduced_to_code(self) -> None:
+        self.fake.oauth_start_mode = "code"
+        self.fake.oauth_status["att-1"] = [
+            {"status": "pending", "time": {"created": 1, "expires": 999}},
+        ]
+        snap = await self.mgr.start(self.broadcast, "openai", "oauth")
+        final = await self.mgr.submit_code(
+            snap["attemptId"],
+            "http://127.0.0.1:53682/callback?state=xyz&code=AbCd%2FEf",
+            self.broadcast,
+        )
+        self.assertEqual(final["state"], "success")
+        complete_calls = [
+            r for r in self.fake.requests
+            if r[1] == "/api/integration/openai/connect/oauth/att-1/complete"
+        ]
+        self.assertEqual(complete_calls[0][2], {"code": "AbCd/Ef"})
+
+        await self.mgr.cancel(self.broadcast)
+        self.fake.oauth_status["att-2"] = [
+            {"status": "pending", "time": {"created": 1, "expires": 999}},
+        ]
+        snap = await self.mgr.start(self.broadcast, "openai", "oauth")
+        final = await self.mgr.submit_code(snap["attemptId"], "AbCd/Ef", self.broadcast)
+        self.assertEqual(final["state"], "success")
+        complete_calls = [
+            r for r in self.fake.requests
+            if r[1] == "/api/integration/openai/connect/oauth/att-2/complete"
+        ]
+        self.assertEqual(complete_calls[0][2], {"code": "AbCd/Ef"})
 
     async def test_oauth_auto_poll_reaches_success(self) -> None:
         self.fake.oauth_start_mode = "auto"

@@ -8,7 +8,7 @@ import logging
 import os
 import re
 from typing import Any, Awaitable, Callable
-from urllib.parse import quote
+from urllib.parse import parse_qs, quote, urlparse
 
 import aiohttp
 
@@ -496,6 +496,11 @@ class ProviderLogin:
         return self.snapshot()
 
     async def _complete_oauth(self, code: str) -> None:
+        parsed = urlparse(code)
+        if parsed.scheme in ("http", "https"):
+            values = parse_qs(parsed.query).get("code")
+            if values:
+                code = values[0]
         self._clear_poll()
         path = (
             f"/api/integration/{_seg(self.provider_id)}/connect/oauth/"
