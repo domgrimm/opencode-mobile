@@ -303,7 +303,7 @@ class SettingsManager:
     def update_opencode_settings(self, patch: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(patch, dict) or not patch:
             raise SettingsError("Nothing to change")
-        addon_keys = set(oc_config.ADDON_KEYS)
+        addon_keys = set(oc_config.ADDON_KEYS) - {"permissions"}
         for key in patch:
             if key in addon_keys:
                 raise SettingsError(f"{key} is managed by the add-on and cannot be edited here")

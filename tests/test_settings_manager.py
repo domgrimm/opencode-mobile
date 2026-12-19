@@ -226,11 +226,18 @@ class SettingsManagerTests(unittest.IsolatedAsyncioTestCase):
         mgr.update_opencode_settings({"model": "stub/text"})
         self.assertEqual(json.loads(self.config_path.read_text())["model"], "stub/text")
 
+        # Permission presets/toggles save user rules while baseline guardrails stay first.
+        mgr.update_opencode_settings({"permissions": [{"action": "shell", "resource": "ha core check *", "effect": "deny"}]})
+        perms = json.loads(self.config_path.read_text())["permissions"]
+        self.assertEqual(perms[-1], {"action": "shell", "resource": "ha core check *", "effect": "deny"})
+        self.assertEqual(perms[:-1], oc_config.BASELINE_PERMISSIONS)
+        mgr.update_opencode_settings({"permissions": []})
+        self.assertEqual(json.loads(self.config_path.read_text())["permissions"], oc_config.BASELINE_PERMISSIONS)
+
     def test_update_opencode_settings_rejects_bad_input(self) -> None:
         mgr = self.make()
         for patch in (
-            {"permissions": []},  # add-on owned
-            {"default_agent": "plan"},
+            {"default_agent": "plan"},  # add-on owned
             {"notASetting": 1},
             {"model": "not a model"},
             {"share": "public"},

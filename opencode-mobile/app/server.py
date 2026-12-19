@@ -1811,7 +1811,7 @@ async def _handle_settings_command(
             patch = data.get("patch") or {}
             if scope == "opencode":
                 mgr.update_opencode_settings(patch)
-                if "model" in patch and client is not None and hasattr(client, "reload_config"):
+                if any(k in patch for k in ("model", "permissions")) and client is not None and hasattr(client, "reload_config"):
                     await client.reload_config()
                 message = "Saved OpenCode settings. Changes apply immediately."
             elif scope == "model_restrictions":
