@@ -766,5 +766,37 @@ class OCCommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(by_id["opencode-go"]["groups"][0]["name"], "OpenCode Go")
 
 
+    async def test_admin_new_session_uses_default_model(self) -> None:
+        routes = base_routes()
+        routes["_dir"] = "/tmp"
+        posted: list[dict] = []
+
+        def post_session(_params, body):
+            posted.append(body)
+            return {
+                "data": {
+                    "id": "ses_def",
+                    "projectID": "p",
+                    "title": "New Chat",
+                    "time": {"created": 1, "updated": 1},
+                    "location": {"directory": "/tmp"},
+                    "model": body.get("model"),
+                    "metadata": body.get("metadata") or {},
+                }
+            }
+
+        routes[("POST", "/api/session")] = post_session
+        routes[("GET", "/api/session/ses_def")] = {"data": {
+            "id": "ses_def", "projectID": "p", "title": "New Chat",
+            "time": {"created": 1, "updated": 1}, "location": {"directory": "/tmp"},
+            "metadata": {},
+        }}
+        client = await self._start(FakeTransport(routes))
+        snap = await client.new_session()
+        self.assertEqual(posted[-1]["model"], {"id": "echo", "providerID": "stub"})
+        model_opt = next(o for o in snap["configOptions"] if o["id"] == "model")
+        self.assertEqual(model_opt["currentValue"], "stub/echo")
+
+
 if __name__ == "__main__":
     unittest.main()

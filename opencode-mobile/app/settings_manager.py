@@ -315,7 +315,19 @@ class SettingsManager:
                 if value in ("", None):
                     cfg.pop("model", None)
                 elif isinstance(value, str) and len(value) <= 200 and _MODEL_ENTRY_RE.match(value.strip()):
-                    cfg["model"] = value.strip()
+                    entry = value.strip()
+                    provider_id, _, rest = entry.partition("/")
+                    model_id, sep, variant = rest.partition("#")
+                    if sep and variant.strip():
+                        # OpenCode only accepts variants in the object form; a
+                        # "provider/model#variant" string falls back to its default model.
+                        cfg["model"] = {
+                            "providerID": provider_id.strip(),
+                            "model": model_id.strip(),
+                            "variant": variant.strip(),
+                        }
+                    else:
+                        cfg["model"] = entry
                 else:
                     raise SettingsError("model must be a provider/model or provider/model#variant entry")
             elif key == "permissions":

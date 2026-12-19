@@ -1207,6 +1207,7 @@ async def _dispatch_ws_command(
                 on_addon_updated=on_addon_updated,
                 is_admin=is_admin,
                 login_mgr=login_mgr,
+                client=client,
             )
             return
         if cmd == "set_visible":
@@ -1799,6 +1800,7 @@ async def _handle_settings_command(
     *,
     is_admin: bool = True,
     login_mgr: Any = None,
+    client: Any = None,
 ) -> None:
     """Settings screen commands. Results always end with a fresh `settings_state`."""
     message = ""
@@ -1809,6 +1811,8 @@ async def _handle_settings_command(
             patch = data.get("patch") or {}
             if scope == "opencode":
                 mgr.update_opencode_settings(patch)
+                if "model" in patch and client is not None and hasattr(client, "reload_config"):
+                    await client.reload_config()
                 message = "Saved OpenCode settings. Changes apply immediately."
             elif scope == "model_restrictions":
                 mgr.update_model_restrictions(patch)

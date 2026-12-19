@@ -1658,6 +1658,10 @@ class OCClient:
             if isinstance(ref, dict) and ref.get("providerID") and (ref.get("id") or ref.get("modelID"))
             else ""
         )
+        if not current_model:
+            default_ref = self._default_model_ref()
+            if default_ref:
+                current_model = f"{default_ref.get('providerID')}/{default_ref.get('id')}"
         if not current_model and visible_models:
             current_model = visible_models[0]["id"]
         model_opts = [
@@ -2280,6 +2284,16 @@ class OCClient:
         elif agents:
             agent_id = self._default_agent_id()
 
+        if model is None:
+            try:
+                default_now = await self._get_data("/api/model/default")
+            except Exception:
+                default_now = None
+            if isinstance(default_now, dict):
+                self._default_model_info = default_now
+            elif default_now is None:
+                self._default_model_info = None
+
         model_ref: dict[str, Any] | None = None
         if model is not None:
             model_ref = self._normalize_model_ref(model)
@@ -2299,6 +2313,8 @@ class OCClient:
                 model_ref = self._normalize_model_ref(allowed[0])
             else:
                 model_ref = self._default_model_ref()
+        else:
+            model_ref = self._default_model_ref()
 
         body: dict[str, Any] = {"location": {"directory": self.cwd}}
         if agent_id:
@@ -4271,6 +4287,17 @@ class OCClient:
     def _running_tasks_for_cleanup(self) -> list[asyncio.Task[Any]]:
         # Includes btw tasks; per-turn state is server-side in OpenCode.
         return list(self._btw_tasks.values())
+
+    async def reload_config(self) -> None:
+        """Reload OpenCode's location config after settings edits and refresh the catalog."""
+        try:
+            await self._request_raw("POST", "/api/location/reload", timeout=10.0)
+        except Exception as exc:
+            logger.debug("Location reload failed: %s", exc)
+        try:
+            await self._refresh_catalog_and_broadcast()
+        except Exception:
+            logger.exception("Catalog refresh after reload failed")
 
     async def restart(self) -> dict[str, Any]:
         try:

@@ -211,7 +211,8 @@ class SettingsManagerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(saved["theme"], "dark")
         self.assertEqual(saved["default_agent"], "ha-safe")
         self.assertEqual(saved["permissions"], [{"action": "shell", "resource": "*", "effect": "ask"}])
-        self.assertEqual(saved["model"], "stub/text#high")
+        # OpenCode only reads the effort variant from the object form.
+        self.assertEqual(saved["model"], {"providerID": "stub", "model": "text", "variant": "high"})
         self.assertEqual(saved["share"], "disabled")
         self.assertFalse(saved["snapshots"])
         self.assertEqual(saved["compaction"], {"auto": True, "keep": {"tokens": 1000}, "background": False, "buffer": "80%"})
@@ -222,6 +223,8 @@ class SettingsManagerTests(unittest.IsolatedAsyncioTestCase):
         # Clearing model removes the key
         mgr.update_opencode_settings({"model": ""})
         self.assertNotIn("model", json.loads(self.config_path.read_text()))
+        mgr.update_opencode_settings({"model": "stub/text"})
+        self.assertEqual(json.loads(self.config_path.read_text())["model"], "stub/text")
 
     def test_update_opencode_settings_rejects_bad_input(self) -> None:
         mgr = self.make()
