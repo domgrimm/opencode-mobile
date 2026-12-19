@@ -84,6 +84,7 @@ _ADMIN_ONLY_WS_COMMANDS = frozenset({
     "automation_delete",
     "automation_pause",
     "automation_resume",
+    "set_chat_rules",
 })
 
 
@@ -1687,6 +1688,25 @@ async def _dispatch_ws_command(
                 )
             else:
                 await client.set_mode(str(data.get("modeId") or "default"))
+        elif cmd == "set_chat_rules":
+            target_sid = str(data.get("sessionID") or "").strip() or cur_sid
+            if not target_sid and not per_user:
+                target_sid = getattr(client, "active_session_id", None)
+            if not target_sid:
+                await send_json({"type": "error", "error": "No active session"})
+                return
+            client.require_session_access(target_sid, user_id=uid_scope, is_admin=is_admin)
+            await client.set_session_permissions(
+                target_sid,
+                data.get("edits"),
+                data.get("shell"),
+            )
+            if per_user:
+                snap = client.snapshot(session_id=target_sid, user_id=uid_scope, is_admin=is_admin)
+            else:
+                snap = client.snapshot(session_id=target_sid)
+            _attach_connection_state(snap, client, login_mgr, user_id, is_admin)
+            await send_json({"type": "state_sync", "state": snap})
         elif cmd == "set_config":
             if per_user:
                 await client.set_config_option(

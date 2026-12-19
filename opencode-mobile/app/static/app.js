@@ -102,6 +102,17 @@
     toast: $("toast"),
   };
 
+  if (els.pillMode && els.pillMode.parentNode) {
+    const pillRules = document.createElement("button");
+    pillRules.id = "pill-rules";
+    pillRules.type = "button";
+    pillRules.className = "meta-pill hidden";
+    pillRules.title = "Per-chat rules";
+    pillRules.textContent = "Rules";
+    els.pillMode.parentNode.insertBefore(pillRules, els.pillMode.nextSibling);
+    els.pillRules = pillRules;
+  }
+
   const state = {
     ws: null,
     wsConnected: false,
@@ -113,6 +124,7 @@
     isRunning: false,
     modes: [],
     currentModeId: "default",
+    chatRules: { edits: null, shell: null },
     models: [],
     allowedModels: null,
     isAdmin: true,
@@ -350,6 +362,15 @@
   els.drawerBackdrop.addEventListener("click", closeDrawer);
   els.pillModel.addEventListener("click", () => openModelPicker());
   els.pillMode.addEventListener("click", () => openSettings("session"));
+  if (els.pillRules) {
+    els.pillRules.addEventListener("click", () => {
+      if (state.isAdmin === false) {
+        showToast("Administrator access is required for chat rules.");
+        return;
+      }
+      openChatRules();
+    });
+  }
   if (els.pillContext) {
     els.pillContext.addEventListener("click", () => runLocalSlashCommand("usage"));
   }
@@ -1227,6 +1248,13 @@
     state.unreadSessionIds = Array.isArray(s.unreadSessionIds) ? s.unreadSessionIds : [];
     state.modes = normalizeModeEntries(s.modes);
     state.isAdmin = s.isAdmin !== false;
+    state.chatRules = {
+      edits: s.chatRules && s.chatRules.edits ? s.chatRules.edits : null,
+      shell: s.chatRules && s.chatRules.shell ? s.chatRules.shell : null,
+    };
+    if (els.pillRules) {
+      els.pillRules.classList.toggle("hidden", !state.isAdmin);
+    }
     if (els.btnOpenTerminal) {
       els.btnOpenTerminal.classList.toggle("hidden", !state.isAdmin);
     }
@@ -1845,6 +1873,72 @@
       wrap.appendChild(grp);
     });
     openInfoModal("Choose model", wrap);
+  }
+
+  function openChatRules() {
+    if (state.isAdmin === false) {
+      showToast("Administrator access is required for chat rules.");
+      return;
+    }
+    const current = state.chatRules || {};
+    const wrap = document.createElement("div");
+    wrap.className = "usage-modal-content";
+    const effects = [
+      { value: "ask", label: "Ask" },
+      { value: "allow", label: "Allow" },
+      { value: "deny", label: "Deny" },
+    ];
+    function addRuleRow(titleText, key, currentValue) {
+      const row = document.createElement("div");
+      row.className = "usage-group";
+      const title = document.createElement("div");
+      title.className = "usage-group-title";
+      title.textContent = titleText;
+      row.appendChild(title);
+      if (!currentValue) {
+        const note = document.createElement("p");
+        note.className = "modal-muted";
+        note.textContent = "using mode default";
+        row.appendChild(note);
+      }
+      const seg = document.createElement("div");
+      seg.className = "effort-chips";
+      effects.forEach((effect) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "meta-pill effort-chip" + (currentValue === effect.value ? " active" : "");
+        btn.textContent = effect.label;
+        btn.addEventListener("click", () => {
+          const edits = key === "edits" ? effect.value : current.edits || null;
+          const shell = key === "shell" ? effect.value : current.shell || null;
+          sendWS({ type: "set_chat_rules", edits, shell });
+          closeInfoModal();
+        });
+        seg.appendChild(btn);
+      });
+      row.appendChild(seg);
+      if (currentValue) {
+        const clearBtn = document.createElement("button");
+        clearBtn.type = "button";
+        clearBtn.className = "secondary-btn compact";
+        clearBtn.textContent = "Use mode default";
+        clearBtn.addEventListener("click", () => {
+          const edits = key === "edits" ? null : current.edits || null;
+          const shell = key === "shell" ? null : current.shell || null;
+          sendWS({ type: "set_chat_rules", edits, shell });
+          closeInfoModal();
+        });
+        row.appendChild(clearBtn);
+      }
+      wrap.appendChild(row);
+    }
+    addRuleRow("Edits", "edits", current.edits || null);
+    addRuleRow("Commands (shell)", "shell", current.shell || null);
+    const note = document.createElement("p");
+    note.className = "modal-muted";
+    note.textContent = "Applies to this chat only; other rules are unchanged.";
+    wrap.appendChild(note);
+    openInfoModal("Chat rules", wrap);
   }
 
   function renderUsage() {

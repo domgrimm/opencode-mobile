@@ -482,6 +482,78 @@ class OCCommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(client._find_btw(started2["btwId"]).status, "cancelled")
         self.assertFalse(transport.calls("POST", "/api/session/ses_m/interrupt"))
 
+    async def test_chat_rules_and_set_session_permissions(self) -> None:
+        routes = base_routes()
+        routes["_dir"] = "/tmp"
+        add_session_routes(routes, "ses_cr")
+        routes[("GET", "/api/session/ses_cr")]["data"]["permissions"] = [
+            {"action": "edit", "resource": "*", "effect": "deny"},
+            {"action": "shell", "resource": "*", "effect": "allow"},
+            {"action": "ha_api", "resource": "*", "effect": "ask"},
+            {"action": "edit", "resource": "foo", "effect": "allow"},
+        ]
+        routes[("PATCH", "/api/session/ses_cr")] = (204, None)
+        transport = FakeTransport(routes)
+        client = await self._start(transport)
+
+        self.assertEqual(client._chat_rules([]), {"edits": None, "shell": None})
+        self.assertEqual(
+            client._chat_rules([
+                {"action": "edit", "resource": "*", "effect": "deny"},
+                {"action": "edit", "resource": "*", "effect": "allow"},
+                {"action": "shell", "resource": "*", "effect": "ask"},
+                {"action": "edit", "resource": "other", "effect": "deny"},
+                {"action": "ha_api", "resource": "*", "effect": "allow"},
+            ]),
+            {"edits": "allow", "shell": "ask"},
+        )
+
+        client.active_session_id = "ses_cr"
+        snap = await client.load_session("ses_cr")
+        self.assertEqual(snap["chatRules"], {"edits": "deny", "shell": "allow"})
+        self.assertEqual(
+            client.snapshot(session_id="ses_cr", user_id="u1", is_admin=True)["chatRules"],
+            {"edits": "deny", "shell": "allow"},
+        )
+
+        with self.assertRaises(ValueError):
+            await client.set_session_permissions("ses_cr", "always", None)
+        with self.assertRaises(ValueError):
+            await client.set_session_permissions("ses_cr", None, "never")
+        self.assertFalse(transport.calls("PATCH", "/api/session/ses_cr"))
+
+        rules = await client.set_session_permissions("ses_cr", "allow", "deny")
+        self.assertEqual(rules, {"edits": "allow", "shell": "deny"})
+        body = transport.calls("PATCH", "/api/session/ses_cr")[-1][3]
+        self.assertEqual(
+            body,
+            {"permissions": [
+                {"action": "ha_api", "resource": "*", "effect": "ask"},
+                {"action": "edit", "resource": "foo", "effect": "allow"},
+                {"action": "edit", "resource": "*", "effect": "allow"},
+                {"action": "shell", "resource": "*", "effect": "deny"},
+            ]},
+        )
+        self.assertEqual(
+            client.snapshot(session_id="ses_cr")["chatRules"],
+            {"edits": "allow", "shell": "deny"},
+        )
+
+        rules = await client.set_session_permissions("ses_cr", None, None)
+        self.assertEqual(rules, {"edits": None, "shell": None})
+        body = transport.calls("PATCH", "/api/session/ses_cr")[-1][3]
+        self.assertEqual(
+            body,
+            {"permissions": [
+                {"action": "ha_api", "resource": "*", "effect": "ask"},
+                {"action": "edit", "resource": "foo", "effect": "allow"},
+            ]},
+        )
+        self.assertEqual(
+            client.snapshot(session_id="ses_cr", user_id="u1", is_admin=True)["chatRules"],
+            {"edits": None, "shell": None},
+        )
+
     async def test_cli_info_commands_and_session_files(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

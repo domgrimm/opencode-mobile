@@ -61,6 +61,10 @@ In-app provider sign-in (API key and OAuth modal), local OpenAI-compatible model
 
 Modes map to OpenCode agents in the generated config (`ha-safe`, `ha-accept-edits`, `ha-full-auto`, plus the built-in `plan` agent). The generated `permissions` and `policies` are always present so approvals cannot remove guardrails.
 
+### Per-chat rules
+
+Administrators can override **Edits** and **Commands (shell)** for one chat at a time from the **Rules** pill in the chat header. Each can be set to **Ask**, **Allow**, or **Deny** independently of the selected mode/agent; **Use mode default** removes that chat's override. The rules are saved on the OpenCode session's `permissions` and only edit/shell `*` entries are replaced — other permission rules remain unchanged. This control is admin-only.
+
 ---
 
 ## Custom Providers

@@ -32,6 +32,9 @@ class FakeOCClient:
         self.restarted = 0
         self.modes_set: list[str] = []
         self.configs_set: list[tuple[str, str]] = []
+        self.session_permissions: list[tuple[str, str | None, str | None]] = []
+        self.access_checks: list[tuple[str, str | None, bool]] = []
+        self.chat_rules = {"edits": None, "shell": None}
         self._view_checker = None
         self.restriction_getter = None
 
@@ -74,13 +77,24 @@ class FakeOCClient:
     async def set_config_option(self, config_id: str, value: str, **kwargs) -> None:
         self.configs_set.append((config_id, value))
 
-    def snapshot(self, **_kwargs) -> dict:
+    async def set_session_permissions(
+        self, session_id: str, edits: str | None, shell: str | None
+    ) -> dict:
+        self.session_permissions.append((session_id, edits, shell))
+        self.chat_rules = {"edits": edits, "shell": shell}
+        return dict(self.chat_rules)
+
+    def require_session_access(self, session_id: str, *, user_id=None, is_admin=True) -> None:
+        self.access_checks.append((session_id, user_id, is_admin))
+
+    def snapshot(self, **kwargs) -> dict:
         return {
             "connected": True,
             "workingDir": self.cwd,
-            "sessionId": self.active_session_id,
+            "sessionId": kwargs.get("session_id") or self.active_session_id,
             "sessions": [],
             "messages": [],
+            "chatRules": dict(self.chat_rules),
         }
 
 
@@ -279,6 +293,7 @@ class IngressAccessControlTests(unittest.IsolatedAsyncioTestCase):
             {"type": "set_mode", "modeId": "TURBO"},
             {"type": "set_config", "configId": "mode", "value": "turbo"},
             {"type": "set_config", "configId": "MODE", "value": "TURBO"},
+            {"type": "set_chat_rules", "edits": "allow", "shell": "allow"},
         ]
         for payload in blocked_cmds:
             await ws.send_json(payload)
@@ -289,6 +304,7 @@ class IngressAccessControlTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(acp.restarted, 0)
         self.assertEqual(acp.modes_set, [])
         self.assertEqual(acp.configs_set, [])
+        self.assertEqual(acp.session_permissions, [])
 
         # Standard safe mode changes still work for allowed non-admins
         await ws.send_json({"type": "set_mode", "modeId": "default"})
@@ -313,6 +329,30 @@ class IngressAccessControlTests(unittest.IsolatedAsyncioTestCase):
 
         await ws.close()
         await admin_ws.close()
+
+    async def test_admin_can_set_chat_rules(self) -> None:
+        client, _, acp, _, _, _ = await self._make_env({})
+        ws = await client.ws_connect("/ws", headers={"X-Remote-User-Id": "u-admin"})
+        sync_msg = await ws.receive_json()
+        self.assertEqual(sync_msg["type"], "state_sync")
+        self.assertIs(sync_msg["state"]["isAdmin"], True)
+
+        await ws.send_json({"type": "set_chat_rules", "edits": "allow", "shell": "deny"})
+        reply = await ws.receive_json()
+        self.assertEqual(reply["type"], "state_sync")
+        self.assertEqual(reply["state"]["chatRules"], {"edits": "allow", "shell": "deny"})
+        self.assertEqual(acp.session_permissions[-1], ("s-1", "allow", "deny"))
+        self.assertEqual(acp.access_checks[-1], ("s-1", None, True))
+
+        await ws.send_json(
+            {"type": "set_chat_rules", "sessionID": "s-2", "edits": None, "shell": None}
+        )
+        reply = await ws.receive_json()
+        self.assertEqual(reply["type"], "state_sync")
+        self.assertEqual(reply["state"]["chatRules"], {"edits": None, "shell": None})
+        self.assertEqual(acp.session_permissions[-1], ("s-2", None, None))
+        self.assertEqual(acp.access_checks[-1], ("s-2", None, True))
+        await ws.close()
 
     async def test_revoking_access_closes_active_chat_and_terminal_websockets(self) -> None:
         client, app, _, _, options_path, users = await self._make_env(

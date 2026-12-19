@@ -352,6 +352,22 @@ class DesktopUiTests(unittest.TestCase):
         self.assertIn("frame-src 'self'; ", server)
 
 
+class ChatRulesTests(unittest.TestCase):
+    def test_chat_rules_sheet_commands_and_admin_gating(self) -> None:
+        app = read(APP_JS)
+        self.assertIn('openInfoModal("Chat rules", wrap);', app)
+        self.assertIn('pillRules.textContent = "Rules";', app)
+        self.assertIn('type: "set_chat_rules"', app)
+        self.assertIn('els.pillRules.classList.toggle("hidden", !state.isAdmin);', app)
+        self.assertIn('showToast("Administrator access is required for chat rules.");', app)
+        for effect in ('{ value: "ask", label: "Ask" }', '{ value: "allow", label: "Allow" }', '{ value: "deny", label: "Deny" }'):
+            self.assertIn(effect, app)
+        self.assertIn('"using mode default"', app)
+        self.assertIn('"Commands (shell)"', app)
+        self.assertIn('state.chatRules = {', app)
+        self.assertIn("s.chatRules", app)
+
+
 class StaticSyntaxTests(unittest.TestCase):
     def test_all_static_js_passes_node_syntax_check(self) -> None:
         files = sorted(STATIC.rglob("*.js"))

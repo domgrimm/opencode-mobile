@@ -366,6 +366,7 @@ class SessionState:
     last_accessed: float = field(default_factory=time.time)
     current_agent: str = ""
     model: dict[str, Any] | None = None
+    permissions: list[dict[str, Any]] = field(default_factory=list)
     older_cursor: str | None = None
     loaded_message_ids: set[str] = field(default_factory=set)
 
@@ -671,6 +672,7 @@ class OCClient:
             owner_user_id=str(meta.get("ownerUserId") or "").strip(),
             current_agent=str(info.get("agent") or ""),
             model=copy.deepcopy(info.get("model")) if isinstance(info.get("model"), dict) else None,
+            permissions=self._permissions_from_info(info),
         )
         self._session_states[session_id] = st
         return st
@@ -2183,6 +2185,7 @@ class OCClient:
                 owner_user_id=uid,
                 current_agent=str(info.get("agent") or agent_id or ""),
                 model=copy.deepcopy(info.get("model")) if isinstance(info.get("model"), dict) else copy.deepcopy(model_ref),
+                permissions=self._permissions_from_info(info),
             )
             self._session_states[new_sid] = st
             if update_active:
@@ -2296,6 +2299,7 @@ class OCClient:
                 owner_user_id=owner_uid,
                 current_agent=str(info.get("agent") or ""),
                 model=copy.deepcopy(info.get("model")) if isinstance(info.get("model"), dict) else None,
+                permissions=self._permissions_from_info(info),
             )
             self._session_states[sid] = st
             if update_active:
@@ -2789,6 +2793,62 @@ class OCClient:
     # ------------------------------------------------------------------
     # Mode / config switching
     # ------------------------------------------------------------------
+
+    @staticmethod
+    def _permissions_from_info(info: Any) -> list[dict[str, Any]]:
+        perms = info.get("permissions") if isinstance(info, dict) else None
+        return copy.deepcopy(perms) if isinstance(perms, list) else []
+
+    def _chat_rules(self, permissions: list[dict[str, Any]]) -> dict[str, Any]:
+        rules = {"edits": None, "shell": None}
+        if not isinstance(permissions, list):
+            return rules
+        for rule in permissions:
+            if not isinstance(rule, dict) or rule.get("resource") != "*":
+                continue
+            action = rule.get("action")
+            effect = rule.get("effect")
+            if action not in ("edit", "shell") or effect not in ("allow", "ask", "deny"):
+                continue
+            rules["edits" if action == "edit" else "shell"] = effect
+        return rules
+
+    async def set_session_permissions(
+        self,
+        session_id: str,
+        edits: str | None,
+        shell: str | None,
+    ) -> dict[str, Any]:
+        for value in (edits, shell):
+            if value not in (None, "allow", "ask", "deny"):
+                raise ValueError("Permission effect must be allow, ask, deny, or null")
+        sid = (session_id or "").strip()
+        if not _SESSION_ID_RE.match(sid):
+            raise ValueError("Invalid session ID")
+        await self.ensure_connected()
+        info = await self._get_data(f"/api/session/{sid}")
+        current = info.get("permissions") if isinstance(info, dict) else None
+        rules = [
+            rule
+            for rule in (current if isinstance(current, list) else [])
+            if not (
+                isinstance(rule, dict)
+                and rule.get("resource") == "*"
+                and rule.get("action") in ("edit", "shell")
+            )
+        ]
+        if edits is not None:
+            rules.append({"action": "edit", "resource": "*", "effect": edits})
+        if shell is not None:
+            rules.append({"action": "shell", "resource": "*", "effect": shell})
+        await self._api("PATCH", f"/api/session/{sid}", json_body={"permissions": rules})
+        st = self._session_states.get(sid)
+        if st is not None:
+            st.permissions = copy.deepcopy(rules)
+        cached = self._session_info_cache.get(sid)
+        if isinstance(cached, dict):
+            cached["permissions"] = copy.deepcopy(rules)
+        return self._chat_rules(rules)
 
     async def set_mode(
         self,
@@ -5264,6 +5324,7 @@ class OCClient:
                 "title": st.title if target_sid else "New Chat",
                 "modes": copy.deepcopy(modes_obj),
                 "currentModeId": modes_obj.get("currentModeId"),
+                "chatRules": self._chat_rules(st.permissions),
                 "allowTurbo": self.allow_turbo,
                 "turboMode": False,
                 "models": copy.deepcopy(visible_models),
@@ -5299,6 +5360,7 @@ class OCClient:
             "title": st.title if session_id else self.session_title,
             "modes": copy.deepcopy(modes_obj),
             "currentModeId": modes_obj.get("currentModeId"),
+            "chatRules": self._chat_rules(st.permissions),
             "allowTurbo": self.allow_turbo,
             "turboMode": False,
             "models": copy.deepcopy(visible_models),
