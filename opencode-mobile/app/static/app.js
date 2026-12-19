@@ -1051,7 +1051,10 @@
         if (msg.command === "usage") {
           const wasSettingsLoad = state.settings.usageLoading;
           state.settings.usageLoading = false;
-          state.settings.usage = msg.data || { text: msg.text || "" };
+          state.settings.usage =
+            msg.data && typeof msg.data === "object"
+              ? { ...msg.data, text: msg.text || msg.data.text || "" }
+              : { text: msg.text || "" };
           if (state.settings.page) renderSettings();
           if (wasSettingsLoad && state.activeInfoCommand !== "usage") break;
         }

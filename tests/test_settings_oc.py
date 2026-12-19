@@ -520,6 +520,50 @@ function baseState(page, data, extra = {}) {
   assert(bodyText(empty.settingsBody).includes('No provider connected'), 'empty provider state missing');
 }
 
+// --- Usage & plan: plan limits, session context/cost, and stats render ---
+{
+  const state = baseState('usage', {
+    addon: { available: true },
+    usage: { go: { rolling: { percent: 25 } } },
+    stats: { sessions: 1, prompts: 2 },
+  });
+  state.settings.usage = {
+    source: 'opencode',
+    groups: [
+      { name: 'OpenCode Go', buckets: [{ name: 'Rolling', remaining_fraction: 0.75, description: 'Resets 2h' }] },
+      { name: 'Budgets', buckets: [{ name: 'b1', remaining_fraction: 0.5, description: '$5.00 / $10.00' }] },
+    ],
+    session: {
+      context_used: 1000,
+      context_size: 4000,
+      context_percent: 25,
+      total_tokens: 12345,
+      total_tokens_detail: 'input 10000, output 2345',
+      details: [{ label: 'Cost', value: '$0.0123' }, { label: 'Model', value: 'stub/text' }],
+    },
+    text: 'OpenCode Go',
+  };
+  const { ctrl, sent, settingsBody } = makeController(state);
+  ctrl.openSettings('usage');
+  assert(sent.some((m) => m.type === 'run_local_command' && m.command === 'usage'), 'usage not refreshed on open');
+  const text = bodyText(settingsBody);
+  for (const needle of ['OpenCode Go · Rolling', '75% left', '$5.00 / $10.00', 'Context window', '25% used', '1,000 / 4,000 tokens', 'Total tokens', '12,345', 'Cost', '$0.0123', 'Model', 'stub/text', 'Statistics']) {
+    assert(text.includes(needle), needle + ' missing: ' + text);
+  }
+
+  const homeState = baseState('index', { usage: { go: { rolling: { percent: 25 } } } });
+  homeState.settings.usage = { source: 'opencode', groups: [], session: { context_percent: 40 } };
+  const home = makeController(homeState);
+  home.ctrl.renderSettings();
+  assert(bodyText(home.settingsBody).includes('Context 40%'), bodyText(home.settingsBody));
+
+  const emptyState = baseState('usage', {});
+  emptyState.settings.usage = { source: 'opencode', groups: [], text: 'No usage data available.' };
+  const empty = makeController(emptyState);
+  empty.ctrl.renderSettings();
+  assert(bodyText(empty.settingsBody).includes('No usage data available.'), 'usage text missing');
+}
+
 console.log('ok');
 """
 

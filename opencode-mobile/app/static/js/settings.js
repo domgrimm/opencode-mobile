@@ -314,7 +314,7 @@
       if ((page === "automations" || page === "index") && isAdminUser()) {
         sendWS({ type: "automations_list" });
       }
-      if ((page === "usage" || page === "index") && !state.settings.usage && !state.settings.usageLoading) {
+      if (page === "usage" || (page === "index" && !state.settings.usage && !state.settings.usageLoading)) {
         requestSettingsUsage();
       }
       renderSettings();
@@ -1298,8 +1298,16 @@
       const u = state.settings.usage;
       if (!u) return state.settings.usageLoading ? "Loading…" : "";
       if (u.session && typeof u.session === "object") {
-        if (typeof u.session.contextPct === "number") return `Context ${Math.round(u.session.contextPct)}%`;
+        const pct =
+          typeof u.session.contextPct === "number"
+            ? u.session.contextPct
+            : typeof u.session.context_percent === "number"
+              ? u.session.context_percent
+              : null;
+        if (pct !== null) return `Context ${Math.round(pct)}%`;
         if (u.session.cost !== undefined) return `$${Number(u.session.cost).toFixed(4)} this chat`;
+        const cost = (Array.isArray(u.session.details) ? u.session.details : []).find((x) => x && /^cost$/i.test(String(x.label || "")));
+        if (cost) return `${cost.value} this chat`;
       }
       if (!Array.isArray(u.groups)) return state.settings.usageLoading ? "Loading…" : "";
       let lowest = null;
@@ -2303,13 +2311,43 @@
       return rows;
     }
 
+    function sessionUsageRows(session) {
+      const s = session && typeof session === "object" ? session : null;
+      if (!s) return [];
+      const rows = [];
+      const size = Number(s.context_size || 0);
+      const used = Number(s.context_used || 0);
+      if (size > 0) {
+        const pct =
+          s.context_percent !== undefined && s.context_percent !== null
+            ? Math.max(0, Math.min(100, Math.round(Number(s.context_percent))))
+            : Math.max(0, Math.min(100, Math.round((used / size) * 100)));
+        rows.push(
+          h(
+            "div",
+            { class: "set-row set-meter" },
+            h("div", { class: "set-meter-top" }, h("span", { text: "Context window" }), h("span", { class: "set-mono-text muted", text: `${pct}% used` })),
+            h("div", { class: "set-bar" }, h("div", { class: "set-bar-fill" + (pct >= 85 ? " low" : ""), style: `width:${pct}%` })),
+            h("span", { class: "set-desc", text: `${used.toLocaleString()} / ${size.toLocaleString()} tokens` })
+          )
+        );
+      }
+      if (s.total_tokens !== undefined && s.total_tokens !== null) {
+        rows.push(valueRow("Total tokens", Number(s.total_tokens).toLocaleString(), null, s.total_tokens_detail || ""));
+      }
+      (Array.isArray(s.details) ? s.details : []).forEach((d) => {
+        if (d && d.label) rows.push(valueRow(String(d.label), String(d.value === undefined || d.value === null ? "" : d.value)));
+      });
+      return rows;
+    }
+
     function renderSettingsUsage() {
       const d = sData();
       const errors = d.errors || {};
       const usage = state.settings.usage;
 
       const usageRows = [];
-      if (usage && Array.isArray(usage.groups) && usage.groups.length) {
+      if (usage && Array.isArray(usage.groups)) {
         usage.groups.forEach((g) => {
           const buckets = Array.isArray(g.buckets) ? g.buckets : [];
           if (!buckets.length && g.description) {
@@ -2319,7 +2357,7 @@
           buckets.forEach((b) => {
             const left = Math.max(0, Math.min(100, Math.round(Number(b.remaining_fraction ?? 0) * 100)));
             const label = `${g.name || "Models"} · ${(b.name || b.window || "Limit").replace(/ Limit Remaining$/, "")}`;
-            const resetDesc = b.reset_time ? `Resets ${formatResetTime(b.reset_time)}` : b.reset_text || b.description || "";
+            const resetDesc = b.reset_time ? `Resets ${formatResetTime(b.reset_time)}` : b.description || "";
             usageRows.push(
               h(
                 "div",
@@ -2332,29 +2370,22 @@
           });
         });
       }
-      if (!usageRows.length && usage && usage.session && typeof usage.session === "object") {
-        const parts = [];
-        if (usage.opencode && usage.opencode.version) parts.push(`OpenCode ${usage.opencode.version}`);
-        if (typeof usage.session.contextPct === "number") parts.push(`Context ${Math.round(usage.session.contextPct)}%`);
-        if (usage.session.cost !== undefined) parts.push(`Cost $${Number(usage.session.cost).toFixed(4)}`);
-        usageRows.push(h("div", { class: "set-row set-empty", text: parts.length ? parts.join(" · ") : "No usage data yet." }));
-      }
+      const sessionRows = usage && usage.session ? sessionUsageRows(usage.session) : [];
       const snapshotUsageRows = snapshotRows(d.usage || {});
       const snapshotStatsRows = snapshotRows(d.stats || {});
-      if (!usageRows.length && snapshotUsageRows.length) {
-        usageRows.push(...snapshotUsageRows);
-      }
       if (!usageRows.length) {
-        usageRows.push(
-          h("div", {
-            class: "set-row set-empty",
-            text: state.settings.usageLoading
-              ? "Loading usage…"
-              : usage && (usage.description || usage.text)
-              ? usage.description || usage.text
-              : "Usage not loaded.",
-          })
-        );
+        if (!usage && state.settings.usageLoading) {
+          usageRows.push(h("div", { class: "set-row set-empty", text: "Loading usage…" }));
+        } else if (snapshotUsageRows.length) {
+          usageRows.push(...snapshotUsageRows);
+        } else {
+          usageRows.push(
+            h("div", {
+              class: "set-row set-empty",
+              text: (usage && (usage.text || usage.description)) || "No plan limits reported.",
+            })
+          );
+        }
       }
 
       return [
@@ -2368,6 +2399,8 @@
         }),
         setGroup(usageRows),
         errors.usage ? setNote(errors.usage, "error") : null,
+        sessionRows.length ? setHeader("This session") : null,
+        sessionRows.length ? setGroup(sessionRows) : null,
         setHeader("Statistics"),
         setGroup(
           snapshotStatsRows.length
