@@ -579,6 +579,135 @@
       return state.settings.data ? null : setNote("Loading settings…");
     }
 
+    function renderCustomProviders() {
+      const providers = Array.isArray(sData().custom_providers) ? sData().custom_providers : [];
+      const editingId = state.settings.customProviderEdit;
+      const formOpen = editingId !== null && editingId !== undefined;
+      const readDraft = (key, fallback = "") =>
+        String(settingsDrafts[key] !== undefined ? settingsDrafts[key] : fallback).trim();
+      const clearDrafts = () => {
+        ["cp-id", "cp-name", "cp-baseurl", "cp-apikey", "cp-models"].forEach((key) => delete settingsDrafts[key]);
+      };
+      const buildPatch = () => {
+        const patch = {};
+        providers.forEach((p) => {
+          const models = {};
+          (p.models || []).forEach((m) => {
+            models[m.id] = m.name || m.id;
+          });
+          patch[p.id] = { name: p.name, baseURL: p.baseURL, models };
+        });
+        return patch;
+      };
+      const startEdit = (provider) => {
+        clearDrafts();
+        settingsDrafts["cp-id"] = provider ? provider.id : "";
+        settingsDrafts["cp-name"] = provider ? provider.name : "";
+        settingsDrafts["cp-baseurl"] = provider ? provider.baseURL : "";
+        settingsDrafts["cp-models"] = provider
+          ? (provider.models || []).map((m) => (m.name && m.name !== m.id ? `${m.id}: ${m.name}` : m.id)).join("\n")
+          : "";
+        state.settings.customProviderEdit = provider ? provider.id : "";
+        renderSettings();
+      };
+      const cancelEdit = () => {
+        clearDrafts();
+        state.settings.customProviderEdit = null;
+        renderSettings();
+      };
+      const submit = () => {
+        const id = editingId === "" ? readDraft("cp-id") : editingId;
+        const name = readDraft("cp-name");
+        const baseURL = readDraft("cp-baseurl");
+        const apiKey = readDraft("cp-apikey");
+        const models = {};
+        readDraft("cp-models")
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter(Boolean)
+          .forEach((line) => {
+            const match = line.match(/^(.*?):\s+(.+)$/);
+            const mid = (match ? match[1] : line).trim();
+            const mname = (match ? match[2] : line).trim();
+            if (mid) models[mid] = mname || mid;
+          });
+        if (!id || !name || !baseURL || !Object.keys(models).length) {
+          state.settings.notice = {
+            ok: false,
+            text: "Enter a provider ID, name, base URL, and at least one model.",
+          };
+          renderSettings();
+          return;
+        }
+        const patch = buildPatch();
+        const entry = { name, baseURL, models };
+        if (apiKey) entry.apiKey = apiKey;
+        patch[id] = entry;
+        sendWS({ type: "settings_update", scope: "custom_providers", patch });
+        cancelEdit();
+      };
+      const remove = (pid) => {
+        const patch = buildPatch();
+        delete patch[pid];
+        if (state.settings.customProviderEdit === pid) {
+          clearDrafts();
+          state.settings.customProviderEdit = null;
+        }
+        sendWS({ type: "settings_update", scope: "custom_providers", patch });
+        renderSettings();
+      };
+
+      const rows = providers.map((p) => {
+        const modelList = (p.models || []).map((m) => m.id).join(", ");
+        const summary = [p.baseURL, modelList, p.apiKeySet ? "key set" : "no key"].filter(Boolean).join(" · ");
+        return h(
+          "div",
+          { class: "set-row" },
+          labelBlock(p.name || p.id, p.id, summary),
+          btn("Edit", () => startEdit(p), { cls: "compact" }),
+          confirmBtn(
+            "custom-provider-delete:" + p.id,
+            "Delete",
+            () => remove(p.id),
+            { cls: "danger compact" }
+          )
+        );
+      });
+      if (!rows.length) rows.push(h("div", { class: "set-row set-empty", text: "No custom providers." }));
+
+      const form = formOpen
+        ? h(
+            "div",
+            { class: "set-form" },
+            fieldLabel("cp-id", "Provider ID", "e.g. ollama"),
+            draftInput("cp-id", { disabled: Boolean(editingId), placeholder: "ollama" }),
+            fieldLabel("cp-name", "Name"),
+            draftInput("cp-name", { placeholder: "Ollama" }),
+            fieldLabel("cp-baseurl", "Base URL"),
+            draftInput("cp-baseurl", { placeholder: "http://host:11434/v1" }),
+            fieldLabel("cp-apikey", "API key"),
+            draftInput("cp-apikey", { placeholder: "leave blank to keep the current key" }),
+            fieldLabel("cp-models", "Models (one per line)"),
+            draftInput("cp-models", { multiline: true, placeholder: "model-id: Display name\nmodel-id" }),
+            h(
+              "div",
+              { class: "set-actions" },
+              btn(editingId ? "Save changes" : "Add provider", submit, { cls: "primary" }),
+              btn("Cancel", cancelEdit)
+            )
+          )
+        : h("div", { class: "set-actions" }, btn("Add provider", () => startEdit(null)));
+
+      return [
+        setHeader("Custom providers", "providers"),
+        setGroup(rows),
+        setNote(
+          "Admin-only. Add an OpenAI-compatible endpoint such as Ollama, LM Studio or vLLM; its models appear in the model picker. The API key is stored in the add-on's protected config."
+        ),
+        form,
+      ];
+    }
+
     function renderModelRestrictions() {
       const restrictions =
         sData().model_restrictions && typeof sData().model_restrictions === "object"
@@ -946,6 +1075,7 @@
             : "Per-user chats applies immediately as UI conversation separation (not container isolation); most other add-on options take effect after restart. Non-admin allowlist, Auto mode (allow_full_auto), and Terminal tab are managed in Home Assistant: Settings → Apps → OpenCode Mobile → Configuration."
         ),
 
+        ...(readOnlyNonAdmin ? [] : renderCustomProviders()),
         ...(readOnlyNonAdmin ? [] : renderModelRestrictions()),
         ...(readOnlyNonAdmin ? [] : renderAutomations()),
 

@@ -260,6 +260,7 @@ class IngressAccessControlTests(unittest.IsolatedAsyncioTestCase):
         blocked_cmds = [
             {"type": "settings_update", "scope": "addon", "patch": {"ha_mcp": False}},
             {"type": "settings_update", "scope": "opencode", "patch": {"snapshots": False}},
+            {"type": "settings_update", "scope": "custom_providers", "patch": {}},
             {"type": "settings_action", "action": "remote_start"},
             {"type": "restart_acp"},
             {"type": "start_login"},

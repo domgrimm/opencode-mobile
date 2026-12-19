@@ -224,6 +224,19 @@ class SettingsRestrictionsTests(unittest.TestCase):
         self.assertIn("...(readOnlyNonAdmin ? [] : renderModelRestrictions())", settings)
 
 
+class CustomProvidersTests(unittest.TestCase):
+    def test_custom_providers_section_and_save_command(self) -> None:
+        settings = read(SETTINGS_JS)
+        self.assertIn("function renderCustomProviders()", settings)
+        self.assertIn('setHeader("Custom providers", "providers")', settings)
+        self.assertIn('sendWS({ type: "settings_update", scope: "custom_providers", patch });', settings)
+        self.assertIn("leave blank to keep the current key", settings)
+        self.assertIn("key set", settings)
+        self.assertIn("no key", settings)
+        self.assertIn("sData().custom_providers", settings)
+        self.assertIn("...(readOnlyNonAdmin ? [] : renderCustomProviders())", settings)
+
+
 class ScheduledPromptsTests(unittest.TestCase):
     def test_scheduled_prompts_section_commands_and_event(self) -> None:
         settings = read(SETTINGS_JS)

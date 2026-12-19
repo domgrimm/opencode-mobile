@@ -63,6 +63,14 @@ Modes map to OpenCode agents in the generated config (`ha-safe`, `ha-accept-edit
 
 ---
 
+## Custom Providers
+
+Administrators can add an OpenAI-compatible provider (for example Ollama, LM Studio, vLLM, or an OpenAI-compatible gateway) in **Settings → Custom providers** on the Settings screen. Enter a provider ID (lowercase letters, digits, dashes), display name, base URL (include `/v1` when the endpoint expects it), optional API key, and one model ID per line (`model-id: Display name` or just `model-id`). Its models appear in the model picker and can be selected as the default model.
+
+Custom providers are written to the add-on's OpenCode config under `providers`. The API key is stored in that protected config file (mode `0600`) and is not sent back to the browser; leave the API key field blank when editing to keep the existing key. Deleting a provider removes it and its models from the picker. This section is admin-only and not available to non-admin users.
+
+---
+
 ## Nightly Health Report
 
 When `notify_service` is set (for example `notify.mobile_app_pixel`), the add-on runs a fixed Home Assistant health-check prompt through OpenCode once a day at **03:00 local time** and sends the reply to that notify service with the title **OpenCode health report**. The prompt asks for a short summary of unavailable entities, log errors, configuration problems, and failed backups. Leave `notify_service` empty to disable the report.

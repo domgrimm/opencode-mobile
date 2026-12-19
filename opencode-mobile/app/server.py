@@ -1791,6 +1791,9 @@ async def _handle_settings_command(
             elif scope == "model_restrictions":
                 mgr.update_model_restrictions(patch)
                 message = "Saved model and effort restrictions."
+            elif scope == "custom_providers":
+                mgr.update_custom_providers(patch)
+                message = "Saved custom providers. New models appear in the picker immediately."
             elif scope == "addon":
                 await mgr.update_addon_options(patch)
                 if on_addon_updated is not None:
@@ -1830,6 +1833,7 @@ async def _handle_settings_command(
     settings = await mgr.snapshot()
     if not is_admin:
         settings.pop("model_restrictions", None)
+        settings.pop("custom_providers", None)
     await send_json({"type": "settings_state", "settings": settings})
 
 

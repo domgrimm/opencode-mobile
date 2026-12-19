@@ -40,6 +40,8 @@ _PERCENT_RE = re.compile(r"^([1-9]\d?(\.\d+)?)%$")
 
 MAX_LIST_ITEMS = 500
 DEFAULT_MODEL_RESTRICTIONS_PATH = "/data/model_restrictions.json"
+OPENAI_COMPAT_PACKAGE = "@opencode/ai/providers/openai-compatible"
+CUSTOM_PROVIDER_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 
 # Add-on option keys and their types, mirroring config.yaml's schema.
 ADDON_OPTION_TYPES: dict[str, Any] = {
@@ -412,6 +414,101 @@ class SettingsManager:
             records[uid] = {"name": str(current.get("name") or "").strip(), "entries": cleaned}
         save_model_restrictions(records, self.model_restrictions_path)
         return self.model_restrictions()
+
+    # ------------------------------------------------------------------
+    # Custom OpenAI-compatible providers (opencode.json providers map)
+    # ------------------------------------------------------------------
+
+    def custom_providers(self) -> list[dict[str, Any]]:
+        cfg = oc_config.load_config(self.config_path)
+        raw = cfg.get("providers") if isinstance(cfg.get("providers"), dict) else {}
+        out: list[dict[str, Any]] = []
+        for pid, entry in raw.items():
+            if not isinstance(entry, dict) or entry.get("package") != OPENAI_COMPAT_PACKAGE:
+                continue
+            settings = entry.get("settings") if isinstance(entry.get("settings"), dict) else {}
+            models_raw = entry.get("models") if isinstance(entry.get("models"), dict) else {}
+            models: list[dict[str, str]] = []
+            for mid, minfo in models_raw.items():
+                if not isinstance(mid, str) or not mid.strip():
+                    continue
+                name = minfo.get("name") if isinstance(minfo, dict) else ""
+                models.append({"id": mid, "name": str(name or mid)})
+            out.append(
+                {
+                    "id": str(pid),
+                    "name": str(entry.get("name") or pid),
+                    "baseURL": str(settings.get("baseURL") or ""),
+                    "apiKeySet": bool(str(settings.get("apiKey") or "").strip()),
+                    "models": models,
+                }
+            )
+        out.sort(key=lambda p: p["id"])
+        return out
+
+    def update_custom_providers(self, patch: dict[str, Any]) -> list[dict[str, Any]]:
+        if not isinstance(patch, dict):
+            raise SettingsError("custom providers must be a map of provider ID to provider")
+        cfg = oc_config.load_config(self.config_path)
+        existing_raw = cfg.get("providers") if isinstance(cfg.get("providers"), dict) else {}
+        # Preserve entries not managed by this feature (e.g. built-in provider overrides).
+        providers = {
+            pid: entry
+            for pid, entry in existing_raw.items()
+            if not (isinstance(entry, dict) and entry.get("package") == OPENAI_COMPAT_PACKAGE)
+        }
+        for pid, entry in patch.items():
+            if not isinstance(pid, str) or not CUSTOM_PROVIDER_ID_RE.match(pid):
+                raise SettingsError(
+                    "Provider ID must be lowercase letters, digits or dashes (1-64 characters, starting with a letter or digit)"
+                )
+            if not isinstance(entry, dict):
+                raise SettingsError(f"Provider '{pid}' must be an object")
+            name = entry.get("name")
+            if not isinstance(name, str) or not name.strip() or len(name.strip()) > 200:
+                raise SettingsError(f"Provider '{pid}' needs a name")
+            name = name.strip()
+            base_url = entry.get("baseURL")
+            if not isinstance(base_url, str) or not base_url.strip():
+                raise SettingsError(f"Provider '{pid}' needs an http(s) base URL")
+            base_url = base_url.strip().rstrip("/")
+            try:
+                parts = urlsplit(base_url)
+            except ValueError:
+                parts = None
+            if parts is None or parts.scheme not in ("http", "https") or not parts.netloc or len(base_url) > 2000:
+                raise SettingsError(f"Provider '{pid}' base URL must start with http:// or https://")
+            models_raw = entry.get("models")
+            if not isinstance(models_raw, dict) or not models_raw:
+                raise SettingsError(f"Provider '{pid}' needs at least one model")
+            models: dict[str, dict[str, str]] = {}
+            for mid, mname in models_raw.items():
+                if not isinstance(mid, str) or not mid.strip() or len(mid.strip()) > 200:
+                    raise SettingsError(f"Provider '{pid}' has an invalid model ID")
+                if not isinstance(mname, str) or not mname.strip() or len(mname.strip()) > 200:
+                    raise SettingsError(f"Model '{mid}' for provider '{pid}' needs a display name")
+                models[mid.strip()] = {"name": mname.strip()}
+            prev = existing_raw.get(pid)
+            prev_key = ""
+            if isinstance(prev, dict) and isinstance(prev.get("settings"), dict):
+                prev_key = str(prev["settings"].get("apiKey") or "").strip()
+            incoming_key = entry.get("apiKey")
+            api_key = incoming_key.strip() if isinstance(incoming_key, str) and incoming_key.strip() else prev_key
+            settings: dict[str, Any] = {"baseURL": base_url}
+            if api_key:
+                settings["apiKey"] = api_key
+            providers[pid] = {
+                "name": name,
+                "package": OPENAI_COMPAT_PACKAGE,
+                "settings": settings,
+                "models": models,
+            }
+        if providers:
+            cfg["providers"] = providers
+        else:
+            cfg.pop("providers", None)
+        oc_config.save_config(cfg, self.config_path)
+        return self.custom_providers()
 
     # ------------------------------------------------------------------
     # Add-on options (/data/options.json + Supervisor API)
@@ -997,12 +1094,18 @@ class SettingsManager:
         except Exception as exc:
             errors["model_restrictions"] = str(exc)[:500]
             restrictions = {}
+        try:
+            custom_providers = self.custom_providers()
+        except Exception as exc:
+            errors["custom_providers"] = str(exc)[:500]
+            custom_providers = []
         return {
             "opencode": opencode,
             "addon": self.addon_options(),
             "apps": apps,
             "harness": self.harness(),
             "model_restrictions": restrictions,
+            "custom_providers": custom_providers,
             "version": version,
             "mcp": mcp,
             "plugins": plugins,
