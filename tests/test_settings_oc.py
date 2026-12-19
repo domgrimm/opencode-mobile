@@ -508,12 +508,17 @@ function baseState(page, data, extra = {}) {
       { id: 'mistral', name: 'Mistral', connected: false, methods: [{ type: 'oauth' }] },
     ],
   });
-  const { ctrl, settingsBody } = makeController(state);
+  const { ctrl, sent, settingsBody } = makeController(state);
   ctrl.renderSettings();
   const text = bodyText(settingsBody);
   assert(text.includes('Connected providers'), text);
   assert(text.includes('Anthropic'), text);
   assert(!text.includes('Mistral'), text);
+  buttonByText(settingsBody, 'Disconnect').trigger('click');
+  assert.strictEqual(sent[sent.length - 1], undefined);
+  buttonByText(settingsBody, 'Tap again to confirm').trigger('click');
+  assert.strictEqual(sent[sent.length - 1].type, 'provider_disconnect');
+  assert.strictEqual(sent[sent.length - 1].providerId, 'anthropic');
 
   const emptyState = baseState('models', { providers: [{ id: 'openai', name: 'OpenAI', connected: false }] });
   const empty = makeController(emptyState);

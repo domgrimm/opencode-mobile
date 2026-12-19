@@ -78,6 +78,7 @@ _ADMIN_ONLY_WS_COMMANDS = frozenset({
     "submit_login_code",
     "cancel_login",
     "providers_list",
+    "provider_disconnect",
     "automations_list",
     "automation_create",
     "automation_update",
@@ -1239,6 +1240,30 @@ async def _dispatch_ws_command(
             if error:
                 payload["error"] = error
             await send_json(payload)
+        elif cmd == "provider_disconnect":
+            pid = str(data.get("providerId") or "").strip()
+            error = ""
+            providers: list[dict[str, Any]] = []
+            if not pid:
+                error = "Missing provider"
+            elif hasattr(login_mgr, "disconnect_provider"):
+                try:
+                    providers = await login_mgr.disconnect_provider(pid)
+                except Exception as exc:
+                    error = str(exc)[:300]
+            else:
+                error = "Disconnecting providers is not supported"
+            if error:
+                providers = list((login_mgr.snapshot() or {}).get("providers") or [])
+            await send_json(
+                {
+                    "type": "provider_disconnect_result",
+                    "ok": not error,
+                    "providerId": pid,
+                    "providers": providers,
+                    "error": error,
+                }
+            )
         elif cmd == "automations_list":
             await _broadcast_automations(client, broadcast_all)
         elif cmd == "automation_create":

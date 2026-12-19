@@ -1691,8 +1691,15 @@
                 h(
                   "div",
                   { class: "set-row" },
-                  labelBlock(String(p.name || p.id || "Provider"), null, ""),
-                  h("span", { class: "set-chip allow", text: "Connected" })
+                  labelBlock(String(p.name || p.id || "Provider"), null, "Connected"),
+                  readOnlyNonAdmin
+                    ? null
+                    : confirmBtn(
+                        "provider-disconnect:" + p.id,
+                        "Disconnect",
+                        () => sendWS({ type: "provider_disconnect", providerId: p.id }),
+                        { cls: "danger compact" }
+                      )
                 )
               )
             : [

@@ -38,7 +38,7 @@ class FakeOpenCode:
                 "id": "openai",
                 "name": "OpenAI",
                 "methods": [{"type": "oauth", "id": "oauth", "label": "ChatGPT sign in"}],
-                "connections": [{"id": "cred-1"}],
+                "connections": [{"id": "cred-1", "type": "credential", "label": "ChatGPT", "method": "oauth"}],
             },
             {
                 "id": "github",
@@ -59,6 +59,8 @@ class FakeOpenCode:
     def app(self) -> web.Application:
         app = web.Application()
         app.router.add_get("/api/integration", self.handle_list)
+        app.router.add_get("/api/integration/{pid}", self.handle_get)
+        app.router.add_delete("/api/credential/{cid}", self.handle_credential_delete)
         app.router.add_post("/api/integration/{pid}/connect/key", self.handle_key)
         app.router.add_post("/api/integration/{pid}/connect/oauth", self.handle_oauth_start)
         app.router.add_get("/api/integration/{pid}/connect/oauth/{aid}", self.handle_oauth_status)
@@ -76,6 +78,22 @@ class FakeOpenCode:
     async def handle_list(self, request: web.Request) -> web.Response:
         self._record(request)
         return web.json_response({"location": {"directory": "/workspace"}, "data": self.integrations})
+
+    async def handle_get(self, request: web.Request) -> web.Response:
+        self._record(request)
+        pid = request.match_info["pid"]
+        item = next((x for x in self.integrations if x["id"] == pid), None)
+        if item is None:
+            return web.json_response({"message": f"Integration not found: {pid}"}, status=404)
+        return web.json_response({"location": {"directory": "/workspace"}, "data": item})
+
+    async def handle_credential_delete(self, request: web.Request) -> web.Response:
+        self._record(request)
+        cid = request.match_info["cid"]
+        self.deleted.append(cid)
+        for item in self.integrations:
+            item["connections"] = [c for c in item.get("connections", []) if c.get("id") != cid]
+        return web.Response(status=204)
 
     async def handle_key(self, request: web.Request) -> web.Response:
         body = await request.json()
@@ -218,6 +236,17 @@ class ProviderLoginTests(unittest.IsolatedAsyncioTestCase):
         expected = "Basic " + base64.b64encode(b"opencode:secret").decode()
         self.assertEqual(self.fake.auth_headers[0], expected)
         self.assertEqual(self.mgr.snapshot()["providers"], providers)
+
+    async def test_disconnect_provider_removes_credentials(self) -> None:
+        providers = await self.mgr.disconnect_provider("openai")
+        self.assertEqual(self.fake.deleted, ["cred-1"])
+        self.assertFalse(next(p for p in providers if p["id"] == "openai")["connected"])
+        self.assertTrue(any(r[0] == "DELETE" and r[1] == "/api/credential/cred-1" for r in self.fake.requests))
+        with self.assertRaisesRegex(RuntimeError, "not connected"):
+            await self.mgr.disconnect_provider("anthropic")
+        self.fake.integrations[0]["connections"] = [{"type": "env", "name": "ANTHROPIC_API_KEY"}]
+        with self.assertRaisesRegex(RuntimeError, "environment variables"):
+            await self.mgr.disconnect_provider("anthropic")
 
     async def test_key_flow_success_and_error(self) -> None:
         snap = await self.mgr.start(self.broadcast, "anthropic", "key")

@@ -178,6 +178,30 @@ class ProviderLogin:
             raise RuntimeError(f"Could not reach OpenCode: {_clean_error(exc)}") from exc
         return list(self.providers)
 
+    async def disconnect_provider(self, provider_id: str) -> list[dict[str, Any]]:
+        pid = str(provider_id or "").strip()
+        if not pid:
+            raise RuntimeError("Missing provider")
+        status, body = await self._request("GET", f"/api/integration/{_seg(pid)}")
+        if status != 200 or not isinstance(body, dict):
+            raise RuntimeError(_error_message(status, body))
+        data = body.get("data") if isinstance(body.get("data"), dict) else {}
+        connections = data.get("connections") if isinstance(data.get("connections"), list) else []
+        credential_ids = [
+            str(c.get("id"))
+            for c in connections
+            if isinstance(c, dict) and c.get("type") == "credential" and c.get("id")
+        ]
+        if not credential_ids:
+            if any(isinstance(c, dict) and c.get("type") == "env" for c in connections):
+                raise RuntimeError("This provider is connected through environment variables and cannot be disconnected here.")
+            raise RuntimeError("This provider is not connected.")
+        for credential_id in credential_ids:
+            dstatus, dbody = await self._request("DELETE", f"/api/credential/{_seg(credential_id)}")
+            if dstatus not in (200, 204, 404):
+                raise RuntimeError(_error_message(dstatus, dbody))
+        return await self.refresh_providers()
+
     async def refresh_providers(self) -> list[dict[str, Any]]:
         try:
             return await self.list_providers()

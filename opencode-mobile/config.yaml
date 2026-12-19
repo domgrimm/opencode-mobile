@@ -1,5 +1,5 @@
 name: OpenCode HA
-version: "1.0.12"
+version: "1.0.13"
 slug: opencode_mobile
 stage: stable
 url: "https://github.com/domgrimm/opencode-mobile"

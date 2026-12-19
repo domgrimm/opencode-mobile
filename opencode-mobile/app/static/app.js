@@ -855,6 +855,18 @@
         state.login.providersError = msg.error ? String(msg.error) : "";
         renderProvidersList();
         break;
+      case "provider_disconnect_result":
+        if (Array.isArray(msg.providers)) state.login.providers = msg.providers;
+        state.login.providersLoading = false;
+        if (msg.ok) {
+          showToast("Disconnected");
+          sendWS({ type: "sync" });
+          if (state.settings.page) sendWS({ type: "settings_get" });
+        } else {
+          showToast(msg.error || "Could not disconnect provider");
+        }
+        renderProvidersList();
+        break;
       case "automations_state":
         state.settings.automations = Array.isArray(msg.automations) ? msg.automations : [];
         if (state.settings.page) renderSettings();
