@@ -977,6 +977,51 @@
       ];
     }
 
+    function formatBackupSize(bytes) {
+      const n = Number(bytes);
+      if (!Number.isFinite(n) || n < 0) return "—";
+      if (n < 1024) return `${n} B`;
+      const units = ["KB", "MB", "GB", "TB"];
+      let value = n / 1024;
+      let i = 0;
+      while (value >= 1024 && i < units.length - 1) {
+        value /= 1024;
+        i++;
+      }
+      return `${value >= 10 ? value.toFixed(0) : value.toFixed(1)} ${units[i]}`;
+    }
+
+    function formatBackupDate(value) {
+      const d = new Date(String(value || ""));
+      return value && !Number.isNaN(d.getTime()) ? d.toLocaleString() : String(value || "");
+    }
+
+    function renderBackups() {
+      const list = Array.isArray(sData().backups) ? sData().backups : [];
+      return [
+        setHeader("Backups", "Supervisor /backups"),
+        setGroup(
+          list.length
+            ? list.map((b) => {
+                const tags = [b.type, b.protected ? "protected" : ""].filter(Boolean).join(" · ");
+                return h(
+                  "div",
+                  { class: "set-row" },
+                  labelBlock(String(b.name || b.slug || "Backup"), formatBackupDate(b.date), formatBackupSize(b.size)),
+                  tags ? h("span", { class: "set-key set-tag", text: tags }) : null
+                );
+              })
+            : h("div", { class: "set-row" }, h("span", { class: "set-desc", text: "No Home Assistant backups yet." })),
+          h(
+            "div",
+            { class: "set-actions" },
+            btn("Create full backup", () => settingsAction("backup_create", {}), { busy: isBusy("backup_create") })
+          )
+        ),
+        setNote("Backups are restored from Home Assistant itself (Settings → System → Backups)."),
+      ];
+    }
+
     function renderHaDiagnostics() {
       return [
         setHeader("Home Assistant diagnostics", "read-only · zero tokens"),
@@ -1104,6 +1149,7 @@
         ...(readOnlyNonAdmin ? [] : renderModelRestrictions()),
         ...(readOnlyNonAdmin ? [] : renderAutomations()),
         ...(readOnlyNonAdmin ? [] : renderHaDiagnostics()),
+        ...(readOnlyNonAdmin ? [] : renderBackups()),
 
         setHeader("Account & system"),
         setGroup(

@@ -254,6 +254,22 @@ class HaDiagnosticsTests(unittest.TestCase):
             self.assertIn(needle, settings)
 
 
+class BackupsTests(unittest.TestCase):
+    def test_backups_section_and_create_button(self) -> None:
+        settings = read(SETTINGS_JS)
+        for needle in (
+            "function renderBackups()",
+            'setHeader("Backups", "Supervisor /backups")',
+            "sData().backups",
+            '"No Home Assistant backups yet."',
+            'btn("Create full backup", () => settingsAction("backup_create", {}), { busy: isBusy("backup_create") })',
+            "Backups are restored from Home Assistant itself",
+            "function formatBackupSize(bytes)",
+            "...(readOnlyNonAdmin ? [] : renderBackups())",
+        ):
+            self.assertIn(needle, settings)
+
+
 class ScheduledPromptsTests(unittest.TestCase):
     def test_scheduled_prompts_section_commands_and_event(self) -> None:
         settings = read(SETTINGS_JS)

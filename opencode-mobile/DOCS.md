@@ -91,6 +91,14 @@ These run directly through the `ha-api` helper using the same Supervisor token a
 
 ---
 
+## Backups
+
+Administrators can list full and partial Home Assistant backups and create a new full backup from **Settings → Backups**. The list comes from the Supervisor (`GET /backups`) and shows each backup's name, date, size, type, and whether it is protected. **Create full backup** starts a full backup in the background through the Supervisor (`POST /backups/new/full`).
+
+Restoring a backup is deliberately not available here: it can roll back Home Assistant state and is done from the Home Assistant UI (**Settings → System → Backups**). This section is admin-only, requires the Supervisor token (`homeassistant_api` / `hassio_api`), and uses no model tokens.
+
+---
+
 ## Scheduled Prompts
 
 Administrators can create recurring prompts in **Settings → Scheduled prompts**. Each scheduled prompt is stored in OpenCode's own automations scheduler and runs a prompt action on either:

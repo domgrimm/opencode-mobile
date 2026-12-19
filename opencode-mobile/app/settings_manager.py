@@ -672,6 +672,38 @@ class SettingsManager:
             raise SettingsError(f"Could not load notification services (HTTP {status}): {detail or 'request failed'}")
         return parse_notify_services(body)
 
+    async def backups(self) -> list[dict[str, Any]]:
+        """List Home Assistant backups for the Settings screen (newest first)."""
+        if not self.supervisor_token:
+            return []
+        try:
+            status, body = await self._http_get("/backups")
+        except Exception:
+            return []
+        if status != 200 or not isinstance(body, dict):
+            return []
+        data = body.get("data")
+        items = data.get("backups") if isinstance(data, dict) else None
+        if not isinstance(items, list):
+            return []
+        out: list[dict[str, Any]] = []
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            size = item.get("size")
+            out.append(
+                {
+                    "slug": str(item.get("slug") or ""),
+                    "name": str(item.get("name") or ""),
+                    "date": str(item.get("date") or ""),
+                    "size": int(size) if isinstance(size, (int, float)) and not isinstance(size, bool) else 0,
+                    "type": str(item.get("type") or ""),
+                    "protected": bool(item.get("protected")),
+                }
+            )
+        out.sort(key=lambda b: b["date"], reverse=True)
+        return out
+
     # ------------------------------------------------------------------
     # OpenCode HTTP API
     # ------------------------------------------------------------------
@@ -1044,6 +1076,17 @@ class SettingsManager:
                 await self.restart_addon()
                 return "Restarting the add-on"
 
+            if action == "backup_create":
+                if not self.supervisor_token:
+                    raise SettingsError("Creating a backup needs the Home Assistant Supervisor")
+                status, body = await self._http_post("/backups/new/full", {})
+                if status == 200:
+                    data = body.get("data") if isinstance(body, dict) else None
+                    slug = str(data.get("slug") or "") if isinstance(data, dict) else ""
+                    return "Backup started." + (f" Slug: {slug}" if slug else "")
+                msg = body.get("message") if isinstance(body, dict) else None
+                raise SettingsError(f"Supervisor could not create the backup: {msg or status}")
+
             if action == "app_toggle":
                 try:
                     slug = validate_app_slug(args.get("slug"))
@@ -1109,6 +1152,7 @@ class SettingsManager:
             models,
             apps,
             notify_services,
+            backups,
         ) = await asyncio.gather(
             safe("version", self.cli_version(), ""),
             safe("mcp", self.mcp_servers(), []),
@@ -1121,6 +1165,7 @@ class SettingsManager:
             safe("models", self.model_catalog(), None),
             safe("apps", self.apps(), []),
             safe("notify_services", self.notify_services(), []),
+            safe("backups", self.backups(), []),
         )
         try:
             opencode = self.opencode_settings()
@@ -1169,5 +1214,6 @@ class SettingsManager:
             "usage": usage,
             "stats": stats,
             "notify_services": notify_services,
+            "backups": backups,
             "errors": errors,
         }

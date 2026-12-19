@@ -1834,6 +1834,7 @@ async def _handle_settings_command(
     if not is_admin:
         settings.pop("model_restrictions", None)
         settings.pop("custom_providers", None)
+        settings.pop("backups", None)
     await send_json({"type": "settings_state", "settings": settings})
 
 
