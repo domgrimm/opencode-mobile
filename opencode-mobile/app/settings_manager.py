@@ -704,6 +704,52 @@ class SettingsManager:
         out.sort(key=lambda b: b["date"], reverse=True)
         return out
 
+    async def home_status(self) -> dict[str, Any]:
+        """Read-only glance at HA entity availability, battery and recent errors."""
+        if not self.supervisor_token:
+            return {"available": False}
+        states: list[Any] = []
+        available = True
+        try:
+            status, body = await self._http_get("/core/api/states")
+            if status == 200 and isinstance(body, list):
+                states = body
+            else:
+                available = False
+        except Exception:
+            available = False
+        unavailable: list[dict[str, Any]] = []
+        low_battery: list[dict[str, Any]] = []
+        for item in states:
+            if not isinstance(item, dict):
+                continue
+            eid = str(item.get("entity_id") or "")
+            state = str(item.get("state") or "")
+            attrs = item.get("attributes") if isinstance(item.get("attributes"), dict) else {}
+            name = str(attrs.get("friendly_name") or eid)
+            if state in ("unavailable", "unknown"):
+                unavailable.append({"entity_id": eid, "state": state, "name": name})
+                continue
+            level = attrs.get("battery_level", attrs.get("battery"))
+            # Fixed 20% threshold; report low battery only for numeric levels.
+            if isinstance(level, (int, float)) and not isinstance(level, bool) and 0 <= level < 20:
+                low_battery.append({"entity_id": eid, "name": name, "level": int(level)})
+        errors = ""
+        try:
+            errors = await self._ha_cli(["logs", "--tail", "20"])
+        except Exception:
+            errors = ""
+        error_count = sum(1 for line in errors.splitlines() if line.strip() and "error" in line.lower())
+        return {
+            "available": available,
+            "unavailableCount": len(unavailable),
+            "unavailable": sorted(unavailable, key=lambda e: e["entity_id"])[:50],
+            "lowBatteryCount": len(low_battery),
+            "lowBattery": sorted(low_battery, key=lambda e: e["level"])[:50],
+            "errorCount": error_count,
+            "errors": errors,
+        }
+
     # ------------------------------------------------------------------
     # OpenCode HTTP API
     # ------------------------------------------------------------------
@@ -1153,6 +1199,7 @@ class SettingsManager:
             apps,
             notify_services,
             backups,
+            home_status,
         ) = await asyncio.gather(
             safe("version", self.cli_version(), ""),
             safe("mcp", self.mcp_servers(), []),
@@ -1166,6 +1213,7 @@ class SettingsManager:
             safe("apps", self.apps(), []),
             safe("notify_services", self.notify_services(), []),
             safe("backups", self.backups(), []),
+            safe("home_status", self.home_status(), {"available": False}),
         )
         try:
             opencode = self.opencode_settings()
@@ -1215,5 +1263,6 @@ class SettingsManager:
             "stats": stats,
             "notify_services": notify_services,
             "backups": backups,
+            "home_status": home_status,
             "errors": errors,
         }

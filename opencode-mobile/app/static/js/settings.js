@@ -1022,6 +1022,72 @@
       ];
     }
 
+    function renderHomeStatus() {
+      const hs = sData().home_status || {};
+      if (!hs.available) {
+        return [
+          setHeader("Home status", "read-only · zero tokens"),
+          setNote("Home Assistant status is unavailable (homeassistant_api must be enabled)."),
+        ];
+      }
+      const unavailable = Array.isArray(hs.unavailable) ? hs.unavailable : [];
+      const lowBattery = Array.isArray(hs.lowBattery) ? hs.lowBattery : [];
+      const errors = String(hs.errors || "");
+      return [
+        setHeader("Home status", "read-only · zero tokens"),
+        setGroup(
+          valueRow("Unavailable entities", String(hs.unavailableCount || 0)),
+          valueRow("Low battery", String(hs.lowBatteryCount || 0)),
+          valueRow("Recent error lines", String(hs.errorCount || 0)),
+          h("div", { class: "set-actions" }, btn("Refresh", () => sendWS({ type: "settings_get" })))
+        ),
+        setHeader("Unavailable entities"),
+        setGroup(
+          unavailable.length
+            ? h(
+                "div",
+                { style: "max-height:200px; overflow:auto;" },
+                unavailable.map((e) =>
+                  h(
+                    "div",
+                    { class: "set-row" },
+                    labelBlock(String(e.name || e.entity_id || ""), String(e.entity_id || ""), String(e.state || ""))
+                  )
+                )
+              )
+            : h("div", { class: "set-row" }, h("span", { class: "set-desc", text: "No unavailable entities." }))
+        ),
+        setHeader("Low battery"),
+        setGroup(
+          lowBattery.length
+            ? h(
+                "div",
+                { style: "max-height:200px; overflow:auto;" },
+                lowBattery.map((e) =>
+                  h(
+                    "div",
+                    { class: "set-row" },
+                    labelBlock(String(e.name || e.entity_id || ""), String(e.entity_id || "")),
+                    h("span", { class: "set-value", text: `${Number(e.level) || 0}%` })
+                  )
+                )
+              )
+            : h("div", { class: "set-row" }, h("span", { class: "set-desc", text: "No low-battery devices." }))
+        ),
+        setHeader("Recent errors"),
+        setGroup(
+          errors
+            ? h("pre", {
+                class: "set-mono-text",
+                style: "margin:0; white-space:pre-wrap; overflow:auto; max-height:240px;",
+                text: errors,
+              })
+            : h("div", { class: "set-row" }, h("span", { class: "set-desc", text: "No recent errors." }))
+        ),
+        setNote("Read-only Home Assistant status using the Supervisor token. No model tokens are used."),
+      ];
+    }
+
     function renderHaDiagnostics() {
       return [
         setHeader("Home Assistant diagnostics", "read-only · zero tokens"),
@@ -1148,6 +1214,7 @@
         ...(readOnlyNonAdmin ? [] : renderCustomProviders()),
         ...(readOnlyNonAdmin ? [] : renderModelRestrictions()),
         ...(readOnlyNonAdmin ? [] : renderAutomations()),
+        ...(readOnlyNonAdmin ? [] : renderHomeStatus()),
         ...(readOnlyNonAdmin ? [] : renderHaDiagnostics()),
         ...(readOnlyNonAdmin ? [] : renderBackups()),
 

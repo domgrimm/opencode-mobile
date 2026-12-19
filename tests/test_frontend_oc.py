@@ -254,6 +254,29 @@ class HaDiagnosticsTests(unittest.TestCase):
             self.assertIn(needle, settings)
 
 
+class HomeStatusTests(unittest.TestCase):
+    def test_home_status_section_counts_and_refresh(self) -> None:
+        settings = read(SETTINGS_JS)
+        for needle in (
+            "function renderHomeStatus()",
+            'setHeader("Home status", "read-only · zero tokens")',
+            "sData().home_status",
+            '"Unavailable entities"',
+            '"Low battery"',
+            '"Recent error lines"',
+            '"No unavailable entities."',
+            '"No low-battery devices."',
+            '"No recent errors."',
+            "Home Assistant status is unavailable (homeassistant_api must be enabled).",
+            'btn("Refresh", () => sendWS({ type: "settings_get" }))',
+            "h(\"pre\"",
+            "white-space:pre-wrap",
+            "...(readOnlyNonAdmin ? [] : renderHomeStatus())",
+        ):
+            self.assertIn(needle, settings)
+        self.assertNotIn('settingsAction("home_status"', settings)
+
+
 class BackupsTests(unittest.TestCase):
     def test_backups_section_and_create_button(self) -> None:
         settings = read(SETTINGS_JS)

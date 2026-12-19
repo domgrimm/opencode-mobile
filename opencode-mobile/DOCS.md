@@ -79,6 +79,12 @@ The report runs in `working_directory` (default `/homeassistant`). Failures are 
 
 ---
 
+## Home status
+
+Administrators get a read-only **Home status** panel in **Settings** showing unavailable or unknown entities, devices with battery below 20% (`battery_level` or `battery` attribute), and the count and tail of recent error-log lines. It reads Home Assistant states through the Supervisor (`GET /core/api/states`) and the last 20 error-log lines through `ha-api logs --tail 20`. Use **Refresh** to re-read; nothing is polled automatically. Requires `homeassistant_api` enabled in the add-on configuration, and uses no model tokens.
+
+---
+
 ## Home Assistant diagnostics
 
 Administrators can run three read-only checks from **Settings → Home Assistant diagnostics**:
