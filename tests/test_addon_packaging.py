@@ -17,7 +17,7 @@ ADDON = ROOT / "opencode-mobile"
 class TestAddonPackaging(unittest.TestCase):
     def test_repository_yaml(self) -> None:
         data = yaml.safe_load((ROOT / "repository.yaml").read_text(encoding="utf-8"))
-        self.assertEqual(data.get("name"), "OpenCode Mobile for Home Assistant (Beta)")
+        self.assertEqual(data.get("name"), "OpenCode HA")
         self.assertEqual(data.get("url"), "https://github.com/domgrimm/opencode-mobile")
         self.assertEqual(data.get("maintainer"), "domgrimm")
 
