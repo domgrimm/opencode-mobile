@@ -313,9 +313,9 @@ function baseState(page, data, extra = {}) {
   assert.strictEqual(autoToggle.attributes['aria-checked'], 'false');
 }
 
-// --- Admin-only scheduled prompts section ---
+// --- Admin-only scheduled prompts section on the Home Assistant page ---
 {
-  const state = baseState('index', {});
+  const state = baseState('home', {});
   state.settings.automations = [{
     id: 'aut_1',
     name: 'Morning summary',
@@ -329,7 +329,7 @@ function baseState(page, data, extra = {}) {
     lastOutcome: 'fired',
   }];
   const { ctrl, sent, settingsBody } = makeController(state);
-  ctrl.openSettings('index');
+  ctrl.openSettings('home');
   ctrl.renderSettings();
   assert(sent.some((m) => m.type === 'automations_list'), 'automations_list not requested');
   let text = bodyText(settingsBody);
@@ -385,10 +385,10 @@ function baseState(page, data, extra = {}) {
   assert.strictEqual(sent[sent.length - 1].prompt, 'Updated prompt');
   assert.deepStrictEqual(sent[sent.length - 1].trigger, { type: 'cron', cron: '0 9 * * *' });
 
-  const nonAdminState = baseState('index', {});
+  const nonAdminState = baseState('home', {});
   nonAdminState.isAdmin = false;
   const nonAdmin = makeController(nonAdminState);
-  nonAdmin.ctrl.openSettings('index');
+  nonAdmin.ctrl.openSettings('home');
   nonAdmin.ctrl.renderSettings();
   assert(!bodyText(nonAdmin.settingsBody).includes('Scheduled prompts'), 'non-admin saw scheduled prompts');
 }

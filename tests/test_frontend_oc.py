@@ -249,7 +249,7 @@ class HaDiagnosticsTests(unittest.TestCase):
             "setNote(",
             "h(\"pre\"",
             "white-space:pre-wrap",
-            "...(readOnlyNonAdmin ? [] : renderHaDiagnostics())",
+            "...renderHaDiagnostics(),",
         ):
             self.assertIn(needle, settings)
 
@@ -271,7 +271,7 @@ class HomeStatusTests(unittest.TestCase):
             'btn("Refresh", () => sendWS({ type: "settings_get" }))',
             "h(\"pre\"",
             "white-space:pre-wrap",
-            "...(readOnlyNonAdmin ? [] : renderHomeStatus())",
+            "...renderHomeStatus(),",
         ):
             self.assertIn(needle, settings)
         self.assertNotIn('settingsAction("home_status"', settings)
@@ -288,7 +288,7 @@ class BackupsTests(unittest.TestCase):
             'btn("Create full backup", () => settingsAction("backup_create", {}), { busy: isBusy("backup_create") })',
             "Backups are restored from Home Assistant itself",
             "function formatBackupSize(bytes)",
-            "...(readOnlyNonAdmin ? [] : renderBackups())",
+            "...renderBackups(),",
         ):
             self.assertIn(needle, settings)
 
@@ -301,7 +301,7 @@ class ScheduledPromptsTests(unittest.TestCase):
         for needle in (
             "function renderAutomations()",
             'setHeader("Scheduled prompts", "OpenCode automations")',
-            "...(readOnlyNonAdmin ? [] : renderAutomations())",
+            "...renderAutomations(),",
             'sendWS({ type: "automations_list" })',
             '"automation_create"',
             '"automation_update"',
@@ -327,6 +327,64 @@ class ScheduledPromptsTests(unittest.TestCase):
             "automation_resume",
         ):
             self.assertIn(f'"{command}"', server)
+
+
+class SettingsNavigationTests(unittest.TestCase):
+    def test_settings_menu_links_and_subpages(self) -> None:
+        settings = read(SETTINGS_JS)
+        for needle in (
+            'models: "Models & providers"',
+            'home: "Home Assistant"',
+            'addon: "Add-on options"',
+            "models: renderSettingsModels,",
+            "home: renderSettingsHome,",
+            "addon: renderSettingsAddon,",
+            'if (page === "home" && state.isAdmin !== false)',
+            'setHeader("Settings")',
+            'linkRow("Models & providers", opencode.model || "OpenCode default", "models")',
+            'linkRow("Permissions & safety", `${(opencode.permissions || []).length} rules`, "permissions")',
+            'linkRow("Home Assistant", "Status · diagnostics · backups", "home")',
+            'linkRow("Integrations", integrations ? `${integrations} configured` : "None", "integrations")',
+            'linkRow("Add-on options", addon.execution_mode || "default", "addon")',
+            'linkRow("Account & system", accountSummary, "account")',
+            "function renderSettingsModels()",
+            "function renderSettingsHome()",
+            "function renderSettingsAddon()",
+            "...(readOnlyNonAdmin ? [] : renderCustomProviders())",
+            "...(readOnlyNonAdmin ? [] : renderModelRestrictions())",
+            "...renderHomeStatus(),",
+            "...renderHaDiagnostics(),",
+            "...renderBackups(),",
+            "...renderAutomations(),",
+            'setHeader("Home Assistant add-on", "options.json")',
+            "Add-on configuration is managed by a Home Assistant administrator",
+        ):
+            self.assertIn(needle, settings)
+
+    def test_settings_index_is_a_menu_not_inline_sections(self) -> None:
+        settings = read(SETTINGS_JS)
+        start = settings.index("function renderSettingsIndex() {")
+        end = settings.index("function renderSettingsModels() {")
+        index = settings[start:end]
+        for needle in (
+            "renderCustomProviders()",
+            "renderModelRestrictions()",
+            "renderAutomations()",
+            "renderHomeStatus()",
+            "renderHaDiagnostics()",
+            "renderBackups()",
+            'setHeader("OpenCode defaults"',
+            'setHeader("Home Assistant add-on"',
+        ):
+            self.assertNotIn(needle, index)
+        self.assertIn('setHeader("This chat"', index)
+        self.assertIn('setHeader("Settings")', index)
+        self.assertIn('linkRow("Models & providers"', index)
+        self.assertIn('linkRow("Permissions & safety"', index)
+        self.assertIn('linkRow("Home Assistant"', index)
+        self.assertIn('linkRow("Integrations"', index)
+        self.assertIn('linkRow("Add-on options"', index)
+        self.assertIn('linkRow("Account & system"', index)
 
 
 class DesktopUiTests(unittest.TestCase):

@@ -8,9 +8,12 @@
   const SETTINGS_PAGES = {
     index: "Settings",
     session: "This chat",
+    models: "Models & providers",
     permissions: "Permissions",
     integrations: "Integrations",
     apps: "Connected apps",
+    home: "Home Assistant",
+    addon: "Add-on options",
     account: "Account & system",
   };
 
@@ -187,7 +190,7 @@
       const changedPage = state.settings.page !== page;
       state.settings.page = page;
       sendWS({ type: "settings_get" });
-      if (page === "index" && state.isAdmin !== false) {
+      if (page === "home" && state.isAdmin !== false) {
         sendWS({ type: "automations_list" });
       }
       if ((page === "account" || page === "index") && !state.settings.usage && !state.settings.usageLoading) {
@@ -564,9 +567,12 @@
       const builders = {
         index: renderSettingsIndex,
         session: renderSettingsSession,
+        models: renderSettingsModels,
         permissions: renderSettingsPermissions,
         integrations: renderSettingsIntegrations,
         apps: renderSettingsApps,
+        home: renderSettingsHome,
+        addon: renderSettingsAddon,
         account: renderSettingsAccount,
       };
       const body = h("div", { class: "set-page" }, noticeBlock(), (builders[page] || renderSettingsIndex)());
@@ -1111,13 +1117,6 @@
       const c = getSessionControls();
       const pct = contextPercent();
       const readOnlyNonAdmin = state.isAdmin === false;
-      const addonLocked = !addon.available || readOnlyNonAdmin;
-      const mcp = d.mcp || [];
-      const mcpOn = mcp.filter((m) => m.enabled).length;
-      const apps = d.apps || [];
-      const appsOn = apps.filter((a) => a.enabled).length;
-      const harness = d.harness || {};
-      const conv = d.conversations || {};
 
       const status = h(
         "div",
@@ -1134,8 +1133,15 @@
             })
       );
 
-      const allowedList = Array.isArray(addon.allowed_non_admin_users) ? addon.allowed_non_admin_users : [];
-      const modeOptions = ["default", "accept-edits", "auto", "plan"];
+      const integrations =
+        (d.apps || []).length +
+        (d.mcp || []).length +
+        (d.plugins || []).length +
+        (d.skills || []).length +
+        (d.commands || []).length;
+      const providerState = state.authRequired ? "Not connected" : "Connected";
+      const usage = usageSummary();
+      const accountSummary = usage ? `${providerState} · ${usage}` : providerState;
 
       return [
         status,
@@ -1150,29 +1156,58 @@
           linkRow("Mode", c.activeMode ? c.activeMode.name : "—", "session"),
           contextRow(pct)
         ),
+        setHeader("Settings"),
+        setGroup(
+          linkRow("Models & providers", opencode.model || "OpenCode default", "models"),
+          linkRow("Permissions & safety", `${(opencode.permissions || []).length} rules`, "permissions"),
+          readOnlyNonAdmin ? null : linkRow("Home Assistant", "Status · diagnostics · backups", "home"),
+          linkRow("Integrations", integrations ? `${integrations} configured` : "None", "integrations"),
+          linkRow("Add-on options", addon.execution_mode || "default", "addon"),
+          linkRow("Account & system", accountSummary, "account")
+        ),
+        h(
+          "div",
+          { class: "set-actions" },
+          readOnlyNonAdmin ? null : btn("Open terminal", openTerminalView),
+          btn("Slash commands", () => renderHelpModal())
+        ),
+      ];
+    }
 
+    function renderSettingsModels() {
+      const opencode = sData().opencode || {};
+      const readOnlyNonAdmin = state.isAdmin === false;
+      return [
+        loadingNote(),
         setHeader("OpenCode defaults", "opencode.json"),
         setGroup(
-          linkRow("Default model", opencode.model || "OpenCode default", "session", "model"),
-          linkRow("Working directory", addon.working_directory || state.workingDir || "/homeassistant", "permissions", "working_directory")
+          linkRow("Default model", opencode.model || "OpenCode default", "session", "model")
         ),
+        ...(readOnlyNonAdmin ? [] : renderCustomProviders()),
+        ...(readOnlyNonAdmin ? [] : renderModelRestrictions()),
+      ];
+    }
 
-        setHeader("Permissions", "permissions"),
-        setGroup(
-          linkRow("User rules", `${(opencode.permissions || []).length} rules`, "permissions")
-        ),
-        setNote("The add-on always asks before commands and edits unless a rule here allows them; some guardrails cannot be overridden."),
+    function renderSettingsHome() {
+      if (state.isAdmin === false) return [];
+      return [
+        loadingNote(),
+        setNote("Read-only status and maintenance for Home Assistant."),
+        ...renderHomeStatus(),
+        ...renderHaDiagnostics(),
+        ...renderBackups(),
+        ...renderAutomations(),
+      ];
+    }
 
-        setHeader("Integrations"),
-        setGroup(
-          linkRow("Connected apps", appsOn ? `${appsOn} on · ${apps.length} installed` : apps.length ? `0 on · ${apps.length} installed` : "None", "apps"),
-          linkRow("MCP servers", mcp.length ? `${mcpOn} on · ${mcp.length - mcpOn} off` : "None", "integrations"),
-          linkRow("Plugins", `${(d.plugins || []).length} installed`, "integrations"),
-          linkRow("Skills", String((d.skills || []).length), "integrations"),
-          linkRow("Commands", String((d.commands || []).length), "integrations"),
-          linkRow("Harness", harness.installed ? "Installed" : "Not installed", "integrations")
-        ),
-
+    function renderSettingsAddon() {
+      const addon = sData().addon || {};
+      const readOnlyNonAdmin = state.isAdmin === false;
+      const addonLocked = !addon.available || readOnlyNonAdmin;
+      const allowedList = Array.isArray(addon.allowed_non_admin_users) ? addon.allowed_non_admin_users : [];
+      const modeOptions = ["default", "accept-edits", "auto", "plan"];
+      return [
+        loadingNote(),
         setHeader("Home Assistant add-on", "options.json"),
         setGroup(
           h(
@@ -1209,34 +1244,6 @@
             : addonLocked
             ? "Add-on options can only be changed when this runs as a Home Assistant add-on."
             : "Per-user chats applies immediately as UI conversation separation (not container isolation); most other add-on options take effect after restart. Non-admin allowlist, Auto mode (allow_full_auto), and Terminal tab are managed in Home Assistant: Settings → Apps → OpenCode HA → Configuration."
-        ),
-
-        ...(readOnlyNonAdmin ? [] : renderCustomProviders()),
-        ...(readOnlyNonAdmin ? [] : renderModelRestrictions()),
-        ...(readOnlyNonAdmin ? [] : renderAutomations()),
-        ...(readOnlyNonAdmin ? [] : renderHomeStatus()),
-        ...(readOnlyNonAdmin ? [] : renderHaDiagnostics()),
-        ...(readOnlyNonAdmin ? [] : renderBackups()),
-
-        setHeader("Account & system"),
-        setGroup(
-          linkRow("Providers", state.authRequired ? "Not connected" : "Connected", "account"),
-          linkRow("Usage", usageSummary(), "account"),
-          linkRow("CLI updates", addon.opencode_auto_update === false ? "Manual" : "Automatic", "account", "opencode_auto_update"),
-          linkRow("Saved conversations", conv.count ? (conv.size ? `${conv.count} · ${conv.size}` : String(conv.count)) : "", "account"),
-          linkRow("Notifications", notifySummary(addon), "account", "notify_services"),
-          linkRow("Voice dictation", getVoiceInputEnabled() ? (isVoiceInputSupported() ? `On · ${getEffectiveVoiceLang()}` : "Unavailable") : "Off", "account"),
-          linkRow(
-            "Appearance",
-            `${{ system: "System", light: "Light", dark: "Dark" }[getThemePreference()]} · ${activeUiTheme().label}`,
-            "account"
-          )
-        ),
-        h(
-          "div",
-          { class: "set-actions" },
-          readOnlyNonAdmin ? null : btn("Open terminal", openTerminalView),
-          btn("Slash commands", () => renderHelpModal())
         ),
       ];
     }
