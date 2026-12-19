@@ -19,6 +19,7 @@ SETTINGS_JS = STATIC / "js" / "settings.js"
 ARTIFACTS_JS = STATIC / "js" / "artifacts.js"
 THEMES_JS = STATIC / "js" / "themes.js"
 STYLE_CSS = STATIC / "style.css"
+SERVER = ROOT / "opencode-mobile" / "app" / "server.py"
 
 
 def read(path: Path) -> str:
@@ -102,6 +103,24 @@ class ProvidersModalTests(unittest.TestCase):
         self.assertIn("els.loginCodeInput.type = \"password\";", app)
         self.assertIn('els.loginStepPasteLabel.textContent = "2. Paste redirect URL or code";', app)
         self.assertIn('els.loginOpenLink.href = state.login.url;', app)
+
+    def test_sign_in_wording_explains_browser_handoff(self) -> None:
+        html = read(INDEX)
+        app = read(APP_JS)
+        note = "Opens in your browser app. Come back here afterwards — this sign-in stays open."
+        desc = (
+            "After you sign in, the browser shows either a code or a page that cannot load "
+            "(its address starts with http://127.0.0.1 or http://localhost). That is expected. "
+            "Copy the code, or the whole address of that page (on a phone: tap the address bar, "
+            "then long-press and Copy), and paste it here:"
+        )
+        self.assertIn(note, html)
+        self.assertEqual(html.count(desc), 1)
+        self.assertIn(f'"{desc}"', app)
+        self.assertIn(
+            'id="login-open-link" class="primary-btn full-width" href="#" target="_blank" rel="noopener noreferrer"',
+            html,
+        )
 
 
 class SessionFilesTests(unittest.TestCase):
@@ -204,21 +223,26 @@ class SettingsRestrictionsTests(unittest.TestCase):
 
 
 class DesktopUiTests(unittest.TestCase):
-    def test_desktop_ui_button_opens_relative_desktop_with_copy_fallback(self) -> None:
+    def test_desktop_ui_button_opens_in_page_iframe(self) -> None:
         html = read(INDEX)
         app = read(APP_JS)
+        server = read(SERVER)
         self.assertIn('id="btn-open-desktop" class="drawer-footer-row hidden"', html)
         self.assertIn('<span class="drawer-footer-label">Desktop UI</span>', html)
         self.assertIn('els.btnOpenDesktop.classList.toggle("hidden", !state.isAdmin)', app)
-        self.assertIn(
-            'const win = window.open(new URL("./desktop/", location.href).href, "_blank", "noopener");',
-            app,
-        )
-        self.assertIn('if (win) return;', app)
-        self.assertIn('showToast("Pop-ups are blocked");', app)
-        self.assertIn('label: "Copy link",', app)
-        self.assertIn('copyTextFallback(new URL("./desktop/", location.href).href)', app)
+        self.assertIn('id="desktop-view" class="desktop-view hidden"', html)
+        self.assertIn('id="desktop-frame" class="desktop-frame"', html)
+        self.assertIn('id="btn-desktop-back"', html)
+        self.assertIn("Back to chat", html)
+        self.assertIn('<div class="chat-title">Desktop UI</div>', html)
+        self.assertIn('els.desktopFrame.src = "./desktop/";', app)
+        self.assertIn('els.desktopFrame.src = "about:blank";', app)
         self.assertIn('els.btnOpenDesktop.addEventListener("click", openDesktopUI);', app)
+        self.assertNotIn('window.open(new URL("./desktop/"', app)
+        self.assertNotIn("Pop-ups are blocked", app)
+        self.assertNotIn('label: "Copy link"', app)
+        self.assertIn('"content-security-policy", "x-frame-options"', server)
+        self.assertIn("frame-src 'self'; ", server)
 
 
 class StaticSyntaxTests(unittest.TestCase):

@@ -62,6 +62,9 @@
     terminalFrame: $("terminal-frame"),
     btnBackChat: $("btn-back-chat"),
     btnReloadTerminal: $("btn-reload-terminal"),
+    desktopView: $("desktop-view"),
+    desktopFrame: $("desktop-frame"),
+    btnDesktopBack: $("btn-desktop-back"),
     connDot: $("conn-dot"),
     chatTitle: $("chat-title"),
     pillModel: $("pill-model"),
@@ -602,7 +605,7 @@
       els.loginStepOpenLabel.classList.remove("hidden");
       els.loginStepPasteLabel.textContent = "2. Paste redirect URL or code";
       els.loginStepPasteDesc.textContent =
-        "After signing in, copy the code (or full URL of the page you land on) and paste it here:";
+        "After you sign in, the browser shows either a code or a page that cannot load (its address starts with http://127.0.0.1 or http://localhost). That is expected. Copy the code, or the whole address of that page (on a phone: tap the address bar, then long-press and Copy), and paste it here:";
       els.loginCodeInput.type = "text";
       els.loginCodeInput.placeholder = "Paste redirect URL or code";
       els.btnSubmitLoginCode.textContent = "Complete sign-in";
@@ -640,22 +643,19 @@
 
   function openDesktopUI() {
     closeDrawer();
-    const win = window.open(new URL("./desktop/", location.href).href, "_blank", "noopener");
-    if (win) return;
-    showToast("Pop-ups are blocked");
-    showBanner("Pop-ups are blocked.", {
-      isError: true,
-      actions: [
-        {
-          label: "Copy link",
-          onClick: async () => {
-            const ok = await copyTextFallback(new URL("./desktop/", location.href).href);
-            showToast(ok ? "Link copied" : "Copy unavailable");
-          },
-        },
-      ],
-    });
+    closeSettingsView({ silent: true });
+    els.chatView.classList.add("hidden");
+    els.desktopView.classList.remove("hidden");
+    els.desktopFrame.src = "./desktop/";
   }
+
+  function closeDesktopView() {
+    els.desktopFrame.src = "about:blank";
+    els.desktopView.classList.add("hidden");
+    els.chatView.classList.remove("hidden");
+  }
+
+  els.btnDesktopBack.addEventListener("click", closeDesktopView);
 
   els.btnCloseLogin.addEventListener("click", closeLoginModal);
   els.btnNewLoginUrl.addEventListener("click", () => {

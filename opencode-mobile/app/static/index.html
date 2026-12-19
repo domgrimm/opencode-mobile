@@ -228,6 +228,19 @@
       </div>
       <iframe id="terminal-frame" class="terminal-frame" title="OpenCode Terminal"></iframe>
     </section>
+
+    <!-- In-Page Desktop UI View (OpenCode's own web UI) -->
+    <section id="desktop-view" class="desktop-view hidden" aria-label="Desktop UI">
+      <header class="topbar">
+        <button id="btn-desktop-back" class="secondary-btn compact" type="button">
+          ← Back to chat
+        </button>
+        <div class="topbar-center">
+          <div class="chat-title">Desktop UI</div>
+        </div>
+      </header>
+      <iframe id="desktop-frame" class="desktop-frame" title="OpenCode Desktop UI"></iframe>
+    </section>
   </div>
 
   <!-- Connect Provider Modal -->
@@ -267,6 +280,7 @@
           <a id="login-open-link" class="primary-btn full-width" href="#" target="_blank" rel="noopener noreferrer">
             Open sign-in ↗
           </a>
+          <p class="modal-muted">Opens in your browser app. Come back here afterwards — this sign-in stays open.</p>
           <div class="login-link-actions">
             <button id="btn-copy-login-url" type="button" class="secondary-btn full-width">
               Copy sign-in link
@@ -277,7 +291,7 @@
 
         <div id="login-step-paste">
           <div id="login-step-paste-label" class="step-label">2. Paste redirect URL or code</div>
-          <p id="login-step-paste-desc" class="modal-muted">After signing in, copy the code (or full URL of the page you land on) and paste it here:</p>
+          <p id="login-step-paste-desc" class="modal-muted">After you sign in, the browser shows either a code or a page that cannot load (its address starts with http://127.0.0.1 or http://localhost). That is expected. Copy the code, or the whole address of that page (on a phone: tap the address bar, then long-press and Copy), and paste it here:</p>
           <input
             id="login-code-input"
             class="code-input"

@@ -50,7 +50,7 @@ This add-on is the conversion of the Antigravity Mobile add-on from the Google A
 - **Settings screen**: OpenCode defaults, MCP servers, plugins, skills, commands, connected apps, and session cleanup (Phase 2–3).
 - **Notifications**: turn finished or needs input notifications sent to a Home Assistant notify service (Phase 2).
 - **Automation**: scheduled prompts, Home Assistant events sent to OpenCode through an authenticated endpoint, and a nightly health report (Phase 4).
-- **Optional extras** (gated by spikes): OpenCode's own web UI as a Desktop tab, session media gallery, and speech/transcription features (Phase 4).
+- **Optional extras** (gated by spikes): OpenCode's own web UI in an in-page Desktop UI panel, session media gallery, and speech/transcription features (Phase 4).
 
 ### Built-In Home Assistant Harness
 - **Auto-wired Home Assistant MCP Server (`ha_mcp: true`)** *(planned)*: probes `/api/mcp` on startup and registers it with OpenCode using Supervisor authentication.

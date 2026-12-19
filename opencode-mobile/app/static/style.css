@@ -689,7 +689,8 @@ body {
    ========================================================================== */
 
 .main-view,
-.terminal-view {
+.terminal-view,
+.desktop-view {
   position: relative;
   flex: 1;
   min-width: 0;
@@ -2721,7 +2722,8 @@ body {
   color: var(--text);
 }
 
-.terminal-frame {
+.terminal-frame,
+.desktop-frame {
   flex: 1;
   width: 100%;
   border: none;

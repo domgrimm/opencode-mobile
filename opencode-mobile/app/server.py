@@ -923,7 +923,7 @@ def create_app(
                     headers={
                         k: v
                         for k, v in upstream.headers.items()
-                        if k.lower() not in ("content-encoding", "transfer-encoding", "content-length", "connection", "location", "content-security-policy")
+                        if k.lower() not in ("content-encoding", "transfer-encoding", "content-length", "connection", "location", "content-security-policy", "x-frame-options")
                     },
                 )
                 location = upstream.headers.get("Location")
