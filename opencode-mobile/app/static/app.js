@@ -593,6 +593,7 @@
     }
 
     const isKey = state.login.methodType === "key";
+    const hasUrl = /^https?:\/\//i.test(String(state.login.url || ""));
     if (isKey) {
       els.loginStepOpen.classList.add("hidden");
       els.loginStepOpenLabel.classList.add("hidden");
@@ -602,8 +603,8 @@
       els.loginCodeInput.placeholder = "Paste API key";
       els.btnSubmitLoginCode.textContent = "Connect";
     } else {
-      els.loginStepOpen.classList.remove("hidden");
-      els.loginStepOpenLabel.classList.remove("hidden");
+      els.loginStepOpen.classList.toggle("hidden", !hasUrl);
+      els.loginStepOpenLabel.classList.toggle("hidden", !hasUrl);
       els.loginStepPasteLabel.textContent = "2. Paste redirect URL or code";
       els.loginStepPasteDesc.textContent =
         "After you sign in, the browser shows either a code or a page that cannot load (its address starts with http://127.0.0.1 or http://localhost). That is expected. Copy the code, or the whole address of that page (on a phone: tap the address bar, then long-press and Copy), and paste it here:";
