@@ -1,0 +1,140 @@
+#!/usr/bin/env python3
+"""Nightly Home Assistant health report via OpenCode and a HA notify service."""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import logging
+import os
+import re
+import subprocess
+from pathlib import Path
+from typing import Any
+
+logger = logging.getLogger("opencode-health-report")
+
+TITLE = "OpenCode health report"
+PROMPT = (
+    "Give a concise Home Assistant health summary. Check for unavailable entities, "
+    "errors in the Home Assistant logs, configuration problems, and failed backups. "
+    "Keep it short: a few bullet points with only the most important issues."
+)
+RUN_TIMEOUT_SECONDS = 300
+_SERVICE_RE = re.compile(r"^(?:notify\.)?([a-z0-9_]{1,128})$")
+
+
+def parse_opencode_json(output: str) -> str:
+    """Extract assistant text parts from `opencode run --format json` NDJSON output."""
+    texts: list[str] = []
+    for line in output.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(event, dict) or event.get("type") != "text":
+            continue
+        part = event.get("part")
+        if isinstance(part, dict) and part.get("type") == "text":
+            text = part.get("text")
+            if isinstance(text, str) and text.strip():
+                texts.append(text.strip())
+    return "\n".join(texts).strip()
+
+
+def seconds_until_next_run(now: dt.datetime, hour: int = 3, minute: int = 0) -> int:
+    """Seconds from `now` until the next local `hour:minute` (strictly in the future)."""
+    target = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    if target <= now:
+        target += dt.timedelta(days=1)
+    return int((target - now).total_seconds())
+
+
+def normalize_notify_service(raw: Any) -> str:
+    match = _SERVICE_RE.match(str(raw or "").strip().lower())
+    return match.group(1) if match else ""
+
+
+def read_options(path: Path) -> dict[str, Any]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def run_opencode(workdir: str) -> tuple[int, str, str]:
+    proc = subprocess.run(
+        ["opencode", "run", "--format", "json", PROMPT],
+        cwd=workdir,
+        capture_output=True,
+        text=True,
+        timeout=RUN_TIMEOUT_SECONDS,
+    )
+    return proc.returncode, proc.stdout or "", proc.stderr or ""
+
+
+def post_notification(slug: str, message: str) -> None:
+    import requests
+
+    token = os.environ.get("SUPERVISOR_TOKEN", "").strip()
+    if not token:
+        raise RuntimeError("SUPERVISOR_TOKEN is not set")
+    response = requests.post(
+        f"http://supervisor/core/api/services/notify/{slug}",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"title": TITLE, "message": message},
+        timeout=10,
+    )
+    response.raise_for_status()
+
+
+def main() -> int:
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    )
+    options = read_options(Path(os.environ.get("OPTIONS_FILE", "/data/options.json")))
+    raw_service = str(options.get("notify_service") or "").strip()
+    if not raw_service:
+        logger.info("Health report disabled: notify_service is not configured")
+        return 0
+    service = normalize_notify_service(raw_service)
+    if not service:
+        logger.error("Health report disabled: invalid notify_service %r", raw_service)
+        return 0
+
+    workdir = str(options.get("working_directory") or "/homeassistant")
+    if not os.path.isdir(workdir):
+        logger.warning("working_directory %s does not exist; using /", workdir)
+        workdir = "/"
+
+    try:
+        returncode, stdout, stderr = run_opencode(workdir)
+    except subprocess.TimeoutExpired:
+        logger.error("OpenCode health report timed out after %ss", RUN_TIMEOUT_SECONDS)
+        return 0
+    except OSError as exc:
+        logger.error("Could not run OpenCode: %s", exc)
+        return 0
+
+    text = parse_opencode_json(stdout)
+    if returncode != 0 or not text:
+        detail = (stderr or stdout).strip().replace("\n", " ")[:500]
+        logger.error("OpenCode health report failed (exit %s): %s", returncode, detail or "no output")
+        return 0
+
+    try:
+        post_notification(service, text)
+    except Exception as exc:
+        logger.error("Failed to send health report to notify.%s: %s", service, exc)
+        return 0
+    logger.info("Health report sent to notify.%s", service)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

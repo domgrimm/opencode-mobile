@@ -63,6 +63,14 @@ Modes map to OpenCode agents in the generated config (`ha-safe`, `ha-accept-edit
 
 ---
 
+## Nightly Health Report
+
+When `notify_service` is set (for example `notify.mobile_app_pixel`), the add-on runs a fixed Home Assistant health-check prompt through OpenCode once a day at **03:00 local time** and sends the reply to that notify service with the title **OpenCode health report**. The prompt asks for a short summary of unavailable entities, log errors, configuration problems, and failed backups. Leave `notify_service` empty to disable the report.
+
+The report runs in `working_directory` (default `/homeassistant`). Failures are logged to the add-on log and never stop the scheduler.
+
+---
+
 ## Home Assistant Automations (Webhook Events)
 
 Set `event_token` in the add-on configuration to enable `POST /api/ha-event`. While it is empty the endpoint returns `404`. The endpoint is reachable only inside Home Assistant's network (the add-on port is not exposed to the host/LAN): Home Assistant Core calls the add-on's own hostname or internal IP.

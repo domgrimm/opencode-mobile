@@ -1,0 +1,32 @@
+#!/usr/bin/with-contenv bashio
+# ==============================================================================
+# Home Assistant Add-on: OpenCode Mobile
+# Runs the nightly OpenCode health report once a day at 03:00 local time
+# ==============================================================================
+
+if [ -f /etc/profile.d/opencode-ha.sh ]; then
+    # shellcheck disable=SC1091
+    source /etc/profile.d/opencode-ha.sh
+fi
+
+bashio::log.info "Health report scheduler started (daily at 03:00)"
+
+while true; do
+    sleep_seconds=$(python3 - <<'PY'
+import datetime
+import importlib.machinery
+import importlib.util
+
+path = "/usr/local/bin/opencode-health-report"
+loader = importlib.machinery.SourceFileLoader("opencode_health_report", path)
+spec = importlib.util.spec_from_loader("opencode_health_report", loader)
+module = importlib.util.module_from_spec(spec)
+loader.exec_module(module)
+print(module.seconds_until_next_run(datetime.datetime.now()))
+PY
+)
+    bashio::log.info "Next health report in ${sleep_seconds}s"
+    sleep "${sleep_seconds}"
+    bashio::log.info "Running nightly health report"
+    python3 /usr/local/bin/opencode-health-report || bashio::log.warning "Health report script exited with code $?"
+done
