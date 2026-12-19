@@ -214,9 +214,9 @@ class SettingsRestrictionsTests(unittest.TestCase):
         settings = read(SETTINGS_JS)
         self.assertIn("function renderModelRestrictions()", settings)
         self.assertIn('setHeader("Models each user can pick")', settings)
-        self.assertIn('sendWS({ type: "settings_update", scope: "model_restrictions", patch: { [userId]: lines } });', settings)
-        self.assertIn("A user with no entries gets the default model and effort only.", settings)
-        self.assertIn("sData().model_restrictions", settings)
+        self.assertIn('sendWS({ type: "settings_update", scope: "model_restrictions", patch: { [uid]: next } });', settings)
+        self.assertIn("Checked models are selectable for this user.", settings)
+        self.assertIn("sData().models", settings)
         self.assertIn("...renderModelRestrictions(),", settings)
 
 
