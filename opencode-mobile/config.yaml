@@ -13,7 +13,7 @@ boot: auto
 init: false
 ingress: true
 ingress_port: 7681
-panel_icon: mdi:creation
+panel_icon: mdi:console
 panel_title: OpenCode Beta
 panel_admin: false
 homeassistant_api: true

@@ -28,7 +28,7 @@ class TestAddonPackaging(unittest.TestCase):
         self.assertEqual(cfg["stage"], "experimental")
         self.assertEqual(cfg["url"], "https://github.com/domgrimm/opencode-mobile")
         self.assertEqual(cfg["panel_title"], "OpenCode Beta")
-        self.assertEqual(cfg["panel_icon"], "mdi:creation")
+        self.assertEqual(cfg["panel_icon"], "mdi:console")
         self.assertIn("opencode", str(cfg.get("description", "")).lower())
         self.assertTrue(cfg["ingress"])
         self.assertEqual(cfg["ingress_port"], 7681)
@@ -104,12 +104,16 @@ class TestAddonPackaging(unittest.TestCase):
             self.assertTrue(path.is_file(), f"Missing {path}")
             self.assertGreater(path.stat().st_size, 100, f"File too small: {path}")
 
+        import struct
+
         png_magic = b"\x89PNG\r\n\x1a\n"
-        for img in [ADDON / "icon.png", ADDON / "logo.png"]:
+        expected_sizes = {ADDON / "icon.png": (256, 256), ADDON / "logo.png": (512, 512)}
+        for img, size in expected_sizes.items():
             self.assertTrue(img.is_file(), f"Missing branding image: {img}")
             data = img.read_bytes()
             self.assertTrue(data.startswith(png_magic), f"Invalid PNG header in {img}")
             self.assertGreater(len(data), 1024, f"Branding image too small: {img}")
+            self.assertEqual(struct.unpack(">II", data[16:24]), size, f"Wrong dimensions for {img}")
 
     def test_python_files_compile(self) -> None:
         for py_file in (ADDON / "app").glob("*.py"):
