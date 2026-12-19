@@ -3849,6 +3849,8 @@ class OCClient:
                 ctx = await self._experimental_context_usage(target_sid)
                 st = self._session_states.get(target_sid)
                 model_ref = st.model if st and isinstance(st.model, dict) else None
+                if model_ref and model_ref.get("providerID"):
+                    session_info["providerID"] = str(model_ref["providerID"])
                 if isinstance(ctx, dict):
                     window = ctx.get("window") if isinstance(ctx.get("window"), dict) else {}
                     try:
@@ -3931,7 +3933,95 @@ class OCClient:
                         buckets.append(bucket)
                     if buckets:
                         groups.append({"name": "Budgets", "buckets": buckets})
-            data = {"source": "opencode", "groups": groups}
+            provider_names: dict[str, str] = {}
+            providers: dict[str, dict[str, Any]] = {}
+
+            def ensure_provider(pid: str, name: str = "") -> dict[str, Any]:
+                key = pid or "unknown"
+                entry = providers.get(key)
+                if entry is None:
+                    entry = {
+                        "id": key,
+                        "name": name or provider_names.get(key) or key,
+                        "groups": [],
+                        "models": [],
+                        "totals": {
+                            "steps": 0,
+                            "input": 0,
+                            "output": 0,
+                            "reasoning": 0,
+                            "cacheRead": 0,
+                            "cacheWrite": 0,
+                            "cost": 0.0,
+                        },
+                    }
+                    providers[key] = entry
+                elif name and (not entry["name"] or entry["name"] == key):
+                    entry["name"] = name
+                return entry
+
+            try:
+                provider_items = await self._get_list("/api/provider")
+            except Exception:
+                provider_items = []
+            for item in provider_items:
+                if isinstance(item, dict) and item.get("id"):
+                    pid = str(item["id"])
+                    name = str(item.get("name") or pid)
+                    provider_names[pid] = name
+                    ensure_provider(pid, name)
+
+            stats = await self._experimental_session_stats()
+            model_stats = stats.get("models") if isinstance(stats, dict) and isinstance(stats.get("models"), list) else []
+            for m in model_stats:
+                if not isinstance(m, dict):
+                    continue
+                ref = m.get("model") if isinstance(m.get("model"), dict) else {}
+                pid = str(ref.get("providerID") or "").strip()
+                mid = str(ref.get("id") or "").strip()
+                if not pid or not mid:
+                    continue
+                entry = ensure_provider(pid)
+                toks = m.get("tokens") if isinstance(m.get("tokens"), dict) else {}
+                cache = toks.get("cache") if isinstance(toks.get("cache"), dict) else {}
+                counts = {
+                    "input": int(toks.get("input") or 0),
+                    "output": int(toks.get("output") or 0),
+                    "reasoning": int(toks.get("reasoning") or 0),
+                    "cacheRead": int(cache.get("read") or 0),
+                    "cacheWrite": int(cache.get("write") or 0),
+                }
+                try:
+                    steps = int(m.get("steps") or 0)
+                    cost = float(m.get("cost") or 0)
+                except (TypeError, ValueError):
+                    steps, cost = 0, 0.0
+                entry["models"].append(
+                    {
+                        "id": mid,
+                        "steps": steps,
+                        "tokens": counts,
+                        "cost": round(cost, 6),
+                    }
+                )
+                total = entry["totals"]
+                total["steps"] += steps
+                total["cost"] = round(float(total["cost"]) + cost, 6)
+                for key, val in counts.items():
+                    total[key] += val
+
+            if groups:
+                go_entry = ensure_provider("opencode-go", "OpenCode Go")
+                go_entry["groups"] = [dict(g) for g in groups]
+
+            data: dict[str, Any] = {
+                "source": "opencode",
+                "groups": groups,
+                "providers": list(providers.values()),
+            }
+            info = self.agent_info or {}
+            if info.get("version"):
+                data["opencode"] = {"version": info.get("version")}
             if session_info:
                 data["session"] = session_info
             parts = []

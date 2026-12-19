@@ -2341,55 +2341,130 @@
       return rows;
     }
 
+    function planLimitRows(groups) {
+      const rows = [];
+      (Array.isArray(groups) ? groups : []).forEach((g) => {
+        const buckets = Array.isArray(g.buckets) ? g.buckets : [];
+        if (!buckets.length && g.description) {
+          rows.push(h("div", { class: "set-row" }, labelBlock(g.name || "Models", null, g.description)));
+          return;
+        }
+        buckets.forEach((b) => {
+          const left = Math.max(0, Math.min(100, Math.round(Number(b.remaining_fraction ?? 0) * 100)));
+          const label = `${g.name || "Models"} · ${(b.name || b.window || "Limit").replace(/ Limit Remaining$/, "")}`;
+          const resetDesc = b.reset_time ? `Resets ${formatResetTime(b.reset_time)}` : b.description || "";
+          rows.push(
+            h(
+              "div",
+              { class: "set-row set-meter" },
+              h("div", { class: "set-meter-top" }, h("span", { text: label }), h("span", { class: "set-mono-text muted", text: `${left}% left` })),
+              h("div", { class: "set-bar" }, h("div", { class: "set-bar-fill" + (left <= 20 ? " low" : ""), style: `width:${left}%` })),
+              resetDesc ? h("span", { class: "set-desc", text: resetDesc }) : null
+            )
+          );
+        });
+      });
+      return rows;
+    }
+
+    function modelUsageRows(models) {
+      return (Array.isArray(models) ? models : []).map((m) => {
+        const toks = m && m.tokens && typeof m.tokens === "object" ? m.tokens : {};
+        const total =
+          Number(toks.input || 0) +
+          Number(toks.output || 0) +
+          Number(toks.reasoning || 0) +
+          Number(toks.cacheRead || 0) +
+          Number(toks.cacheWrite || 0);
+        const cost = Number(m && m.cost);
+        const desc = `${Number(m && m.steps) || 0} steps · ${total.toLocaleString()} tokens`;
+        return h(
+          "div",
+          { class: "set-row" },
+          labelBlock(String((m && (m.name || m.id)) || "Model"), null, desc),
+          h("span", { class: "set-value", text: `$${(Number.isFinite(cost) ? cost : 0).toFixed(4)}` })
+        );
+      });
+    }
+
     function renderSettingsUsage() {
       const d = sData();
       const errors = d.errors || {};
       const usage = state.settings.usage;
 
-      const usageRows = [];
-      if (usage && Array.isArray(usage.groups)) {
-        usage.groups.forEach((g) => {
-          const buckets = Array.isArray(g.buckets) ? g.buckets : [];
-          if (!buckets.length && g.description) {
-            usageRows.push(h("div", { class: "set-row" }, labelBlock(g.name || "Models", null, g.description)));
-            return;
-          }
-          buckets.forEach((b) => {
-            const left = Math.max(0, Math.min(100, Math.round(Number(b.remaining_fraction ?? 0) * 100)));
-            const label = `${g.name || "Models"} · ${(b.name || b.window || "Limit").replace(/ Limit Remaining$/, "")}`;
-            const resetDesc = b.reset_time ? `Resets ${formatResetTime(b.reset_time)}` : b.description || "";
-            usageRows.push(
-              h(
-                "div",
-                { class: "set-row set-meter" },
-                h("div", { class: "set-meter-top" }, h("span", { text: label }), h("span", { class: "set-mono-text muted", text: `${left}% left` })),
-                h("div", { class: "set-bar" }, h("div", { class: "set-bar-fill" + (left <= 20 ? " low" : ""), style: `width:${left}%` })),
-                resetDesc ? h("span", { class: "set-desc", text: resetDesc }) : null
-              )
-            );
-          });
+      const byId = new Map();
+      (Array.isArray(d.providers) ? d.providers : []).forEach((p) => {
+        const id = String((p && p.id) || "").trim();
+        if (!id || !p.connected) return;
+        byId.set(id, { id, name: String(p.name || id), groups: [], models: [], totals: null });
+      });
+      const usageProviders = usage && Array.isArray(usage.providers) ? usage.providers : [];
+      usageProviders.forEach((p) => {
+        const id = String((p && p.id) || "").trim();
+        if (!id) return;
+        const prev = byId.get(id) || { id, name: id, groups: [], models: [], totals: null };
+        byId.set(id, {
+          ...prev,
+          ...p,
+          id,
+          name: String(p.name || prev.name || id),
+          groups: Array.isArray(p.groups) ? p.groups : [],
+          models: Array.isArray(p.models) ? p.models : [],
         });
+      });
+      const providers = Array.from(byId.values());
+      const session = usage && usage.session && typeof usage.session === "object" ? usage.session : null;
+      const sessionProvider = session && session.providerID ? String(session.providerID) : "";
+      const withData = providers.find((p) => p.groups.length || p.models.length);
+      let selectedId = String(state.settings.usageProvider || "");
+      if (!byId.has(selectedId)) {
+        if (sessionProvider && byId.has(sessionProvider)) selectedId = sessionProvider;
+        else if (withData) selectedId = withData.id;
+        else if (providers.length) selectedId = providers[0].id;
+        else selectedId = "";
       }
-      const sessionRows = usage && usage.session ? sessionUsageRows(usage.session) : [];
+      state.settings.usageProvider = selectedId || null;
+      const selected = selectedId ? byId.get(selectedId) : null;
       const snapshotUsageRows = snapshotRows(d.usage || {});
       const snapshotStatsRows = snapshotRows(d.stats || {});
-      if (!usageRows.length) {
-        if (!usage && state.settings.usageLoading) {
-          usageRows.push(h("div", { class: "set-row set-empty", text: "Loading usage…" }));
-        } else if (snapshotUsageRows.length) {
-          usageRows.push(...snapshotUsageRows);
-        } else {
-          usageRows.push(
-            h("div", {
-              class: "set-row set-empty",
-              text: (usage && (usage.text || usage.description)) || "No plan limits reported.",
-            })
-          );
-        }
+
+      const usageRows = [];
+      if (selected) {
+        if (selected.groups.length) usageRows.push(...planLimitRows(selected.groups));
+        else if (state.settings.usageLoading && !usage) usageRows.push(h("div", { class: "set-row set-empty", text: "Loading usage…" }));
+        else usageRows.push(h("div", { class: "set-row set-empty", text: `No plan quota reported for ${selected.name}.` }));
+      } else if (usage && Array.isArray(usage.groups) && usage.groups.length) {
+        usageRows.push(...planLimitRows(usage.groups));
+      } else if (!usage && state.settings.usageLoading) {
+        usageRows.push(h("div", { class: "set-row set-empty", text: "Loading usage…" }));
+      } else if (!usage && snapshotUsageRows.length) {
+        usageRows.push(...snapshotUsageRows);
+      } else {
+        usageRows.push(
+          h("div", {
+            class: "set-row set-empty",
+            text: (usage && (usage.text || usage.description)) || "No data yet.",
+          })
+        );
       }
+
+      const modelRows = selected ? modelUsageRows(selected.models) : [];
+      const sessionRows = session && (!sessionProvider || sessionProvider === selectedId) ? sessionUsageRows(session) : [];
 
       return [
         loadingNote(),
+        providers.length
+          ? h(
+              "div",
+              { class: "set-actions" },
+              providers.map((p) =>
+                btn(p.name || p.id, () => {
+                  state.settings.usageProvider = p.id;
+                  renderSettings();
+                }, { cls: p.id === selectedId ? "primary" : "" })
+              )
+            )
+          : null,
         setHeader("Usage", {
           label: "Refresh",
           onClick: () => {
@@ -2399,6 +2474,8 @@
         }),
         setGroup(usageRows),
         errors.usage ? setNote(errors.usage, "error") : null,
+        modelRows.length ? setHeader("Models used") : null,
+        modelRows.length ? setGroup(modelRows) : null,
         sessionRows.length ? setHeader("This session") : null,
         sessionRows.length ? setGroup(sessionRows) : null,
         setHeader("Statistics"),
@@ -2408,7 +2485,6 @@
             : h("div", { class: "set-row set-empty", text: errors.stats ? "Could not load statistics." : "No statistics available." })
         ),
         errors.stats ? setNote(errors.stats, "error") : null,
-        setNote("Your provider plan is under Models & providers."),
       ];
     }
 

@@ -520,20 +520,37 @@ function baseState(page, data, extra = {}) {
   assert(bodyText(empty.settingsBody).includes('No provider connected'), 'empty provider state missing');
 }
 
-// --- Usage & plan: plan limits, session context/cost, and stats render ---
+// --- Usage & plan: switch between providers, plan limits, models, session, stats ---
 {
   const state = baseState('usage', {
     addon: { available: true },
-    usage: { go: { rolling: { percent: 25 } } },
+    providers: [{ id: 'anthropic', name: 'Anthropic', connected: true }],
     stats: { sessions: 1, prompts: 2 },
   });
   state.settings.usage = {
     source: 'opencode',
-    groups: [
-      { name: 'OpenCode Go', buckets: [{ name: 'Rolling', remaining_fraction: 0.75, description: 'Resets 2h' }] },
-      { name: 'Budgets', buckets: [{ name: 'b1', remaining_fraction: 0.5, description: '$5.00 / $10.00' }] },
+    groups: [{ name: 'OpenCode Go', buckets: [{ name: 'Rolling', remaining_fraction: 0.75, description: 'Resets 2h' }] }],
+    providers: [
+      {
+        id: 'stub',
+        name: 'Stub Provider',
+        groups: [],
+        models: [{ id: 'echo', steps: 3, tokens: { input: 100, output: 20, reasoning: 5, cacheRead: 10, cacheWrite: 2 }, cost: 0.25 }],
+        totals: {},
+      },
+      {
+        id: 'opencode-go',
+        name: 'OpenCode Go',
+        groups: [
+          { name: 'OpenCode Go', buckets: [{ name: 'Rolling', remaining_fraction: 0.75, description: 'Resets 2h' }] },
+          { name: 'Budgets', buckets: [{ name: 'b1', remaining_fraction: 0.5, description: '$5.00 / $10.00' }] },
+        ],
+        models: [],
+        totals: {},
+      },
     ],
     session: {
+      providerID: 'stub',
       context_used: 1000,
       context_size: 4000,
       context_percent: 25,
@@ -546,10 +563,24 @@ function baseState(page, data, extra = {}) {
   const { ctrl, sent, settingsBody } = makeController(state);
   ctrl.openSettings('usage');
   assert(sent.some((m) => m.type === 'run_local_command' && m.command === 'usage'), 'usage not refreshed on open');
-  const text = bodyText(settingsBody);
-  for (const needle of ['OpenCode Go · Rolling', '75% left', '$5.00 / $10.00', 'Context window', '25% used', '1,000 / 4,000 tokens', 'Total tokens', '12,345', 'Cost', '$0.0123', 'Model', 'stub/text', 'Statistics']) {
+  let text = bodyText(settingsBody);
+  for (const needle of ['Anthropic', 'Stub Provider', 'OpenCode Go', 'Models used', 'echo', '3 steps', '137 tokens', '$0.2500', 'Context window', '25% used', '1,000 / 4,000 tokens', 'Total tokens', '12,345', '$0.0123', 'Statistics']) {
     assert(text.includes(needle), needle + ' missing: ' + text);
   }
+  assert(!text.includes('OpenCode Go · Rolling'), 'plan meter shown for wrong provider: ' + text);
+
+  buttonByText(settingsBody, 'OpenCode Go').trigger('click');
+  assert.strictEqual(state.settings.usageProvider, 'opencode-go');
+  text = bodyText(settingsBody);
+  for (const needle of ['OpenCode Go · Rolling', '75% left', 'Budgets · b1', '$5.00 / $10.00']) {
+    assert(text.includes(needle), needle + ' missing: ' + text);
+  }
+  assert(!text.includes('Context window'), 'session should hide for another provider: ' + text);
+
+  buttonByText(settingsBody, 'Anthropic').trigger('click');
+  text = bodyText(settingsBody);
+  assert(text.includes('No plan quota reported for Anthropic'), text);
+  assert(!text.includes('Models used'), text);
 
   const homeState = baseState('index', { usage: { go: { rolling: { percent: 25 } } } });
   homeState.settings.usage = { source: 'opencode', groups: [], session: { context_percent: 40 } };
@@ -558,7 +589,7 @@ function baseState(page, data, extra = {}) {
   assert(bodyText(home.settingsBody).includes('Context 40%'), bodyText(home.settingsBody));
 
   const emptyState = baseState('usage', {});
-  emptyState.settings.usage = { source: 'opencode', groups: [], text: 'No usage data available.' };
+  emptyState.settings.usage = { source: 'opencode', groups: [], providers: [], text: 'No usage data available.' };
   const empty = makeController(emptyState);
   empty.ctrl.renderSettings();
   assert(bodyText(empty.settingsBody).includes('No usage data available.'), 'usage text missing');

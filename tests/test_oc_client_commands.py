@@ -71,7 +71,10 @@ def base_routes(session_dir: str = "/tmp") -> dict:
             },
             "budgets": [{"id": "b1", "limit": 10, "spent": 2.5, "resetsAt": 1797626444000}],
         }},
-        ("GET", "/api/experimental/session/stats"): {"data": {"sessions": 2, "prompts": 3, "cost": 0}},
+        ("GET", "/api/experimental/session/stats"): {"data": {"sessions": 2, "prompts": 3, "cost": 0, "models": [
+            {"model": {"id": "echo", "providerID": "stub"}, "steps": 3, "tokens": {"input": 100, "output": 20, "reasoning": 5, "cache": {"read": 10, "write": 2}}, "cost": 0.25},
+            {"model": {"id": "claude", "providerID": "anthropic"}, "steps": 1, "tokens": {"input": 50, "output": 10, "reasoning": 0, "cache": {"read": 0, "write": 0}}, "cost": 0.5},
+        ]}},
     }
 
 
@@ -621,8 +624,19 @@ class OCCommandTests(unittest.IsolatedAsyncioTestCase):
             usage = await client.run_cli_info("usage", session_id="ses_files")
             self.assertEqual(usage["data"]["source"], "opencode")
             self.assertEqual(usage["data"]["session"]["context_size"], 2000)
-            self.assertEqual(usage["data"]["groups"][0]["name"], "OpenCode Go")
-            self.assertAlmostEqual(usage["data"]["groups"][1]["buckets"][0]["remaining_fraction"], 0.75)
+            self.assertEqual(usage["data"]["session"]["providerID"], "stub")
+            groups = usage["data"]["groups"]
+            self.assertEqual(groups[0]["name"], "OpenCode Go")
+            self.assertAlmostEqual(groups[1]["buckets"][0]["remaining_fraction"], 0.75)
+            by_id = {p["id"]: p for p in usage["data"]["providers"]}
+            self.assertEqual(by_id["opencode-go"]["groups"][0]["name"], "OpenCode Go")
+            self.assertEqual(by_id["stub"]["name"], "Stub Provider")
+            self.assertEqual(by_id["stub"]["models"][0]["id"], "echo")
+            self.assertEqual(by_id["stub"]["totals"]["steps"], 3)
+            self.assertEqual(by_id["stub"]["totals"]["input"], 100)
+            self.assertAlmostEqual(by_id["stub"]["totals"]["cost"], 0.25)
+            self.assertEqual(by_id["anthropic"]["models"][0]["id"], "claude")
+            self.assertEqual(usage["data"]["opencode"]["version"], "2.6.4")
             with self.assertRaises(ValueError):
                 await client.run_cli_info("bogus")
 
