@@ -103,6 +103,22 @@
   padding: 14px 16px 0;
 }
 
+.set-filter {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.set-page .set-filter {
+  margin: 0 16px 10px;
+}
+
+.set-filter-provider {
+  width: 100%;
+  min-height: 40px;
+  font-size: 15px;
+}
+
 .set-search {
   display: flex;
   align-items: center;

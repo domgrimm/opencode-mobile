@@ -314,7 +314,10 @@ function baseState(page, data, extra = {}) {
     effectiveMode: 'ha-safe',
     currentModelId: 'stub/text',
     currentEffort: 'high',
-    modelChoices: [{ id: 'stub/text', name: 'Stub Text', providerName: 'Stub', variants: ['low', 'high'] }],
+    modelChoices: [
+      { id: 'stub/text', name: 'Stub Text', providerName: 'Stub', variants: ['low', 'high'] },
+      { id: 'acme/alpha', name: 'Acme Alpha', providerName: 'Acme', variants: [] },
+    ],
     effortOptions: [{ value: 'high', name: 'High' }],
     isTurboActive: false,
   };
@@ -335,6 +338,50 @@ function baseState(page, data, extra = {}) {
     scope: 'opencode',
     patch: { model: '' },
   });
+
+  const sessionPage = () => findAll(settingsBody, (el) => el.className === 'set-page set-page-session')[0];
+  const filterInput = () =>
+    findAll(settingsBody, (el) => el.tagName === 'INPUT' && el.attributes['aria-label'] === 'Filter models')[0];
+  const providerSelect = () =>
+    findAll(settingsBody, (el) => el.tagName === 'SELECT' && el.attributes['aria-label'] === 'Filter models by provider')[0];
+  const modelRadios = () =>
+    findAll(settingsBody, (el) => el.attributes && el.attributes.role === 'radio' && /Stub Text|Acme Alpha/.test(textOf(el)));
+  assert.strictEqual(modelRadios().length, 2);
+  let input = filterInput();
+  assert(input && providerSelect(), 'session model filter controls missing');
+  assert.deepStrictEqual(providerSelect().children.map((o) => o.value), ['', 'Acme', 'Stub']);
+  input.value = 'alpha';
+  input.trigger('input');
+  assert.strictEqual(state.settings.sessionModelQuery, 'alpha');
+  let names = modelRadios().map((el) => textOf(el));
+  assert(names.length === 1 && names[0].includes('Acme Alpha'), names.join(' | '));
+  let select = providerSelect();
+  select.value = 'Stub';
+  select.trigger('change');
+  assert.strictEqual(state.settings.sessionModelProvider, 'Stub');
+  assert(bodyText(sessionPage()).includes('No models match these filters.'), bodyText(sessionPage()));
+  assert(filterInput(), 'filter bar should stay visible when nothing matches');
+  buttonByText(settingsBody, 'Clear filters').trigger('click');
+  assert.strictEqual(state.settings.sessionModelQuery, '');
+  assert.strictEqual(state.settings.sessionModelProvider, '');
+  assert.strictEqual(modelRadios().length, 2);
+  select = providerSelect();
+  select.value = 'Acme';
+  select.trigger('change');
+  names = modelRadios().map((el) => textOf(el));
+  assert(names.length === 1 && names[0].includes('Acme Alpha'), names.join(' | '));
+  select = providerSelect();
+  select.value = '';
+  select.trigger('change');
+  assert.strictEqual(modelRadios().length, 2);
+
+  // An empty model list keeps the original note and hides the filter bar.
+  state._sessionControls.modelChoices = [];
+  state.settings.sessionModelQuery = '';
+  state.settings.sessionModelProvider = '';
+  ctrl.renderSettings();
+  assert(!filterInput(), 'filter bar should hide when no models are reported');
+  assert(bodyText(sessionPage()).includes('No models reported by OpenCode yet.'));
 }
 
 // --- Tools page uses real snapshot sections and removes unsupported controls ---
@@ -638,8 +685,46 @@ function baseState(page, data, extra = {}) {
   assert(bobEffort, 'effort picker missing');
   assert('selected' in bobEffort.children.find((o) => o.value === 'high').attributes);
   assert.strictEqual(switchByLabel(settingsBody, 'Stub Text (stub)').attributes['aria-checked'], 'false');
+
+  const sheetFilterInput = () =>
+    findAll(settingsBody, (el) => el.tagName === 'INPUT' && el.attributes['aria-label'] === 'Filter models')[0];
+  const sheetProviderSelect = () =>
+    findAll(settingsBody, (el) => el.tagName === 'SELECT' && el.attributes['aria-label'] === 'Filter models by provider')[0];
+  let rInput = sheetFilterInput();
+  assert(rInput && sheetProviderSelect(), 'restriction model filter controls missing');
+  assert.deepStrictEqual(sheetProviderSelect().children.map((o) => o.value), ['', 'opencode-go', 'stub']);
+  rInput.value = 'stub';
+  rInput.trigger('input');
+  assert.strictEqual(state.settings.restrictionModelQuery, 'stub');
+  assert(switchByLabel(settingsBody, 'Stub Text (stub)'));
+  assert(!switchByLabel(settingsBody, 'GLM 5 (opencode-go)'), 'search filter should hide GLM 5');
+  let rSelect = sheetProviderSelect();
+  rSelect.value = 'opencode-go';
+  rSelect.trigger('change');
+  assert.strictEqual(state.settings.restrictionModelProvider, 'opencode-go');
+  assert(bodyText(settingsBody).includes('No models match these filters.'));
+  buttonByText(settingsBody, 'Clear filters').trigger('click');
+  assert.strictEqual(state.settings.restrictionModelQuery, '');
+  assert.strictEqual(state.settings.restrictionModelProvider, '');
+  assert(switchByLabel(settingsBody, 'GLM 5 (opencode-go)') && switchByLabel(settingsBody, 'Stub Text (stub)'));
+  rSelect = sheetProviderSelect();
+  rSelect.value = 'opencode-go';
+  rSelect.trigger('change');
+  assert(switchByLabel(settingsBody, 'GLM 5 (opencode-go)'));
+  assert(!switchByLabel(settingsBody, 'Stub Text (stub)'), 'provider filter should hide Stub Text');
+  rSelect = sheetProviderSelect();
+  rSelect.value = '';
+  rSelect.trigger('change');
+  assert(switchByLabel(settingsBody, 'GLM 5 (opencode-go)') && switchByLabel(settingsBody, 'Stub Text (stub)'));
+
   switchByLabel(settingsBody, 'Stub Text (stub)').trigger('click');
   assert.strictEqual(switchByLabel(settingsBody, 'Stub Text (stub)').attributes['aria-checked'], 'true');
+  // Filtering does not drop the saved selection.
+  rInput = sheetFilterInput();
+  rInput.value = 'stub';
+  rInput.trigger('input');
+  assert.strictEqual(switchByLabel(settingsBody, 'Stub Text (stub)').attributes['aria-checked'], 'true');
+  assert(!switchByLabel(settingsBody, 'GLM 5 (opencode-go)'));
   buttonByText(settingsBody, 'Save models').trigger('click');
   assert.deepStrictEqual(sent[sent.length - 1], {
     type: 'settings_update',
@@ -651,7 +736,10 @@ function baseState(page, data, extra = {}) {
   // Carol has no record yet; choose a model for her.
   const carolBtn = findAll(settingsBody, (el) => el.tagName === 'BUTTON' && textOf(el).trim() === 'Choose models')[1];
   carolBtn.trigger('click');
+  assert.strictEqual(state.settings.restrictionModelQuery, '');
+  assert.strictEqual(state.settings.restrictionModelProvider, '');
   assert(textOf(settingsBody).includes('Models for Carol'));
+  assert(switchByLabel(settingsBody, 'Stub Text (stub)'), 'filters should reset when opening another user');
   assert.strictEqual(switchByLabel(settingsBody, 'GLM 5 (opencode-go)').attributes['aria-checked'], 'false');
   assert(!findAll(settingsBody, (el) => el.tagName === 'SELECT' && el.attributes['aria-label'] === 'Effort for GLM 5 (opencode-go)')[0], 'effort picker should hide until the model is checked');
   switchByLabel(settingsBody, 'GLM 5 (opencode-go)').trigger('click');

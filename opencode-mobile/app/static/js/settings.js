@@ -860,6 +860,77 @@
       return NAV_GROUPS.map((g) => ({ ...g, items: g.items.filter((i) => pageVisible(i.page)) })).filter((g) => g.items.length);
     }
 
+    function modelProviderName(m, useProviderField) {
+      const raw = useProviderField
+        ? String(m.provider || String(m.id || "").split("/")[0] || "").trim()
+        : String(m.providerName || "").trim();
+      return raw || "Other";
+    }
+
+    function modelFilterEmpty(clear) {
+      return h(
+        "div",
+        { class: "set-row set-empty" },
+        h("span", { class: "set-label", text: "No models match these filters." }),
+        btn("Clear filters", clear, { cls: "compact" })
+      );
+    }
+
+    function filterModelList(models, keys, providerOf) {
+      const query = String(state.settings[keys.query] || "").trim().toLowerCase();
+      const providers = Array.from(new Set(models.map(providerOf))).sort((a, b) => a.localeCompare(b));
+      const desired = String(state.settings[keys.provider] || "");
+      const provider = providers.length > 1 && providers.includes(desired) ? desired : "";
+      const filtered = models.filter((m) => {
+        const p = providerOf(m);
+        if (provider && p !== provider) return false;
+        if (!query) return true;
+        return `${m.name || ""} ${m.id || ""} ${p}`.toLowerCase().includes(query);
+      });
+      const clear = () => {
+        state.settings[keys.query] = "";
+        state.settings[keys.provider] = "";
+        renderSettings();
+      };
+      const input = h("input", {
+        class: "set-search-input",
+        type: "search",
+        id: "set-filter-" + keys.query,
+        "data-draft": "filter-" + keys.query,
+        placeholder: "Filter models",
+        "aria-label": "Filter models",
+        autocomplete: "off",
+        spellcheck: "false",
+      });
+      input.value = state.settings[keys.query] || "";
+      input.addEventListener("input", () => {
+        state.settings[keys.query] = input.value;
+        renderSettings();
+      });
+      const bar = h(
+        "div",
+        { class: "set-filter" },
+        h("label", { class: "set-search" }, h("span", { class: "set-search-icon", html: icon("search") }), input),
+        providers.length > 1
+          ? h(
+              "select",
+              {
+                class: "set-select set-filter-provider",
+                "aria-label": "Filter models by provider",
+                "data-draft": "filter-provider-" + keys.query,
+                onchange: (e) => {
+                  state.settings[keys.provider] = e.target.value;
+                  renderSettings();
+                },
+              },
+              h("option", { value: "", selected: provider === "", text: "All providers" }),
+              providers.map((p) => h("option", { value: p, selected: provider === p, text: p }))
+            )
+          : null
+      );
+      return { filtered, bar, clear };
+    }
+
     function searchInput(where) {
       const input = h("input", {
         class: "set-search-input",
@@ -1085,18 +1156,28 @@
           : currentModelId
         : "";
       const isDefault = Boolean(opencode.model && defaultModel && opencode.model === defaultModel);
+      const sessionFilter = models.length
+        ? filterModelList(models, { query: "sessionModelQuery", provider: "sessionModelProvider" }, (m) =>
+            modelProviderName(m, false)
+          )
+        : null;
 
       return [
         !state.acpConnected && !models.length ? setNote("These load once OpenCode is connected.") : null,
         setHeader("Model"),
         models.length
-          ? setGroup(
-              models.map((m) =>
-                radioRow(m.name, m.providerName || "", "", m.id === currentModelId, () =>
-                  chooseModel ? chooseModel(m.id) : setSessionModel(m.id)
-                )
-              )
-            )
+          ? [
+              sessionFilter.bar,
+              setGroup(
+                sessionFilter.filtered.length
+                  ? sessionFilter.filtered.map((m) =>
+                      radioRow(m.name, m.providerName || "", "", m.id === currentModelId, () =>
+                        chooseModel ? chooseModel(m.id) : setSessionModel(m.id)
+                      )
+                    )
+                  : modelFilterEmpty(sessionFilter.clear)
+              ),
+            ]
           : setGroup(h("div", { class: "set-row set-empty", text: "No models reported by OpenCode yet." })),
 
         setHeader("Effort"),
@@ -1301,6 +1382,8 @@
           ? `${entries.length} model${entries.length === 1 ? "" : "s"} allowed` + (invalid.length ? ` · ${invalid.length} unavailable` : "")
           : "Default model only";
         const startEdit = () => {
+          state.settings.restrictionModelQuery = "";
+          state.settings.restrictionModelProvider = "";
           restrictionUserId = u.userId;
           restrictionSelection = Array.from(new Set(entries.map((e) => String(e).split("#")[0])));
           restrictionEfforts = {};
@@ -1359,54 +1442,67 @@
           sendWS({ type: "settings_update", scope: "model_restrictions", patch: { [uid]: next } });
           renderSettings();
         };
-        const modelRows = models
-          .filter((m) => m && m.id)
-          .map((m) => {
-            const id = String(m.id);
-            const label = `${m.name || id}${m.provider ? ` (${m.provider})` : ""}`;
-            const variants = Array.isArray(m.variants) ? m.variants : [];
-            const effortSelect =
-              selected.has(id) && variants.length
-                ? h(
-                    "select",
-                    {
-                      class: "set-select",
-                      "aria-label": `Effort for ${label}`,
-                      "data-restrict-effort": id,
-                      onchange: (e) => {
-                        restrictionEfforts[id] = e.target.value;
-                      },
+        const available = models.filter((m) => m && m.id);
+        const restrictionFilter = available.length
+          ? filterModelList(
+              available,
+              { query: "restrictionModelQuery", provider: "restrictionModelProvider" },
+              (m) => modelProviderName(m, true)
+            )
+          : null;
+        const modelRows = (restrictionFilter ? restrictionFilter.filtered : []).map((m) => {
+          const id = String(m.id);
+          const label = `${m.name || id}${m.provider ? ` (${m.provider})` : ""}`;
+          const variants = Array.isArray(m.variants) ? m.variants : [];
+          const effortSelect =
+            selected.has(id) && variants.length
+              ? h(
+                  "select",
+                  {
+                    class: "set-select",
+                    "aria-label": `Effort for ${label}`,
+                    "data-restrict-effort": id,
+                    onchange: (e) => {
+                      restrictionEfforts[id] = e.target.value;
                     },
-                    [["", "Any effort"], ...variants.map((v) => [String(v), String(v).charAt(0).toUpperCase() + String(v).slice(1)])].map(
-                      ([value, text]) =>
-                        h("option", {
-                          value,
-                          selected: String(restrictionEfforts[id] || "") === value,
-                          text,
-                        })
-                    )
+                  },
+                  [["", "Any effort"], ...variants.map((v) => [String(v), String(v).charAt(0).toUpperCase() + String(v).slice(1)])].map(
+                    ([value, text]) =>
+                      h("option", {
+                        value,
+                        selected: String(restrictionEfforts[id] || "") === value,
+                        text,
+                      })
                   )
-                : null;
-            return h(
+                )
+              : null;
+          return h(
+            "div",
+            { class: "set-row" },
+            labelBlock(label, null, ""),
+            h(
               "div",
-              { class: "set-row" },
-              labelBlock(label, null, ""),
-              h(
-                "div",
-                { class: "set-row-actions" },
-                effortSelect,
-                switchEl(selected.has(id), label, (next) => toggleModel(id, next))
-              )
-            );
-          });
+              { class: "set-row-actions" },
+              effortSelect,
+              switchEl(selected.has(id), label, (next) => toggleModel(id, next))
+            )
+          );
+        });
         sheet(
           `Models for ${target ? target.name : restrictionUserId || "user"}`,
           h(
             "div",
             { class: "set-form" },
             setNote("Checked models are selectable for this user; each can be restricted to one effort. With none checked they get the default model and effort only."),
-            modelRows.length
-              ? h("div", { class: "set-group" }, modelRows)
+            available.length
+              ? [
+                  restrictionFilter.bar,
+                  h(
+                    "div",
+                    { class: "set-group" },
+                    modelRows.length ? modelRows : modelFilterEmpty(restrictionFilter.clear)
+                  ),
+                ]
               : setNote("No models available. Connect a provider first."),
             h(
               "div",
