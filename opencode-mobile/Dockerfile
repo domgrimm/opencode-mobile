@@ -12,7 +12,7 @@ ARG BUILD_ARCH=amd64
 ARG TTYD_VERSION=1.7.7
 ARG HA_CLI_VERSION=4.32.0
 ARG YQ_VERSION=v4.45.4
-ARG OPENCODE_VERSION=2.6.4
+ARG OPENCODE_VERSION=2.6.7
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     bash \
