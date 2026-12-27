@@ -2521,10 +2521,15 @@
     sendButton.textContent = "Send answer";
     sendButton.disabled = true;
 
+    const fieldKey = (q, idx) => {
+      const k = q && typeof q.key === "string" ? q.key.trim() : "";
+      return k || `q${idx}`;
+    };
+
     const collectAnswers = () => {
       const out = {};
       for (let i = 0; i < questions.length; i++) {
-        const key = `q${i}`;
+        const key = fieldKey(questions[i], i);
         if (!isAnswered(answers[key])) return null;
         out[key] = answers[key];
       }
@@ -2542,7 +2547,7 @@
     let lastTextInput = null;
 
     questions.forEach((q, qIdx) => {
-      const key = `q${qIdx}`;
+      const key = fieldKey(q, qIdx);
       const opts = Array.isArray(q.options) ? q.options : [];
       const isMulti = Boolean(q.is_multi_select);
       const block = document.createElement("div");

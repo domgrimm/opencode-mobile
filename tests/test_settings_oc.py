@@ -901,6 +901,36 @@ assert.deepStrictEqual(sent[sent.length - 1], {
   answer: { q0: ['A', 'B'] },
 });
 
+// Custom field keys are preserved instead of always sending q0/q1.
+const customSingle = renderAskQuestionCard({
+  formId: 'frm_5',
+  questions: [{ key: 'choice', question: 'Allow search?', options: ['Allow', 'Disable'] }],
+});
+findAll(customSingle, (el) => el.tagName === 'BUTTON' && el.textContent === 'Allow')[0].trigger('click');
+assert.deepStrictEqual(sent[sent.length - 1], {
+  type: 'respond_form',
+  formId: 'frm_5',
+  answer: { choice: 'Allow' },
+});
+
+const customMulti = renderAskQuestionCard({
+  formId: 'frm_6',
+  questions: [
+    { key: 'provider', question: 'Providers', options: ['Exa', 'Tavily'], is_multi_select: true },
+    { key: 'note', question: 'Note?' },
+  ],
+});
+findAll(customMulti, (el) => el.tagName === 'BUTTON' && el.textContent === 'Exa')[0].trigger('click');
+const customInput = findAll(customMulti, (el) => el.tagName === 'INPUT')[0];
+customInput.value = 'ok';
+customInput.trigger('input');
+findAll(customMulti, (el) => el.tagName === 'BUTTON' && el.textContent === 'Send answer')[0].trigger('click');
+assert.deepStrictEqual(sent[sent.length - 1], {
+  type: 'respond_form',
+  formId: 'frm_6',
+  answer: { provider: ['Exa'], note: 'ok' },
+});
+
 // Completed ask cards are not active.
 state.timeline[0].status = 'completed';
 assert.strictEqual(findActiveAskQuestion(), null);

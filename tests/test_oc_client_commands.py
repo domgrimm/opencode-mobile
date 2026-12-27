@@ -373,6 +373,58 @@ class OCCommandTests(unittest.IsolatedAsyncioTestCase):
             {"answer": {"q0": "Red"}},
         )
 
+        # Multi-field non-q{i} form remaps positional keys and maps option labels to values.
+        routes[("POST", "/api/session/ses_p/form/frm_2/reply")] = (204, None)
+        client._pending_forms["frm_2"] = {
+            "form_id": "frm_2", "session_id": "ses_p", "tool_call_id": "q2",
+            "form": {
+                "id": "frm_2",
+                "sessionID": "ses_p",
+                "title": "Setup",
+                "fields": [
+                    {
+                        "key": "provider",
+                        "type": "multiselect",
+                        "title": "Providers",
+                        "options": [
+                            {"value": "exa", "label": "Exa Search"},
+                            {"value": "tavily", "label": "Tavily"},
+                        ],
+                    },
+                    {
+                        "key": "note",
+                        "type": "string",
+                        "title": "Note",
+                    },
+                ],
+            },
+        }
+        self.assertTrue(await client.respond_form("frm_2", {"q0": ["Exa Search", "tavily"], "q1": "custom"}))
+        self.assertEqual(
+            transport.calls("POST", "/api/session/ses_p/form/frm_2/reply")[-1][3],
+            {"answer": {"provider": ["exa", "tavily"], "note": "custom"}},
+        )
+
+        # Forms whose real keys are q1/q0 in reverse order are not scrambled.
+        routes[("POST", "/api/session/ses_p/form/frm_3/reply")] = (204, None)
+        client._pending_forms["frm_3"] = {
+            "form_id": "frm_3", "session_id": "ses_p", "tool_call_id": "q3",
+            "form": {
+                "id": "frm_3",
+                "sessionID": "ses_p",
+                "title": "Reversed",
+                "fields": [
+                    {"key": "q1", "type": "string", "title": "First"},
+                    {"key": "q0", "type": "string", "title": "Second"},
+                ],
+            },
+        }
+        self.assertTrue(await client.respond_form("frm_3", {"q0": "two", "q1": "one"}))
+        self.assertEqual(
+            transport.calls("POST", "/api/session/ses_p/form/frm_3/reply")[-1][3],
+            {"answer": {"q0": "two", "q1": "one"}},
+        )
+
         # Oversized attachment is rejected locally before any HTTP call.
         with self.assertRaises(ValueError):
             await client.send_prompt(

@@ -3357,6 +3357,9 @@ class OCClient:
             "header": str(field.get("title") or ""),
             "options": options,
         }
+        key = str(field.get("key") or "").strip()
+        if key:
+            out["key"] = key
         if str(field.get("type") or "") == "multiselect":
             out["is_multi_select"] = True
         return out
@@ -3385,6 +3388,61 @@ class OCClient:
         st.answered_ask_ids.discard(tool_id)
         return item
 
+    @staticmethod
+    def _normalize_form_answer(form: dict[str, Any], answer: Any) -> dict[str, Any]:
+        raw_fields = form.get("fields")
+        fields = [f for f in raw_fields if isinstance(f, dict)] if isinstance(raw_fields, list) else []
+        field_by_key = {
+            str(f["key"]): f for f in fields if f.get("key") is not None and str(f["key"]) != ""
+        }
+
+        def _map_option(field: dict[str, Any] | None, val: Any) -> Any:
+            if not field:
+                return val
+            opts = field.get("options")
+            if not isinstance(opts, list) or not opts:
+                return val
+            dict_opts = [opt for opt in opts if isinstance(opt, dict) and "value" in opt]
+            if not dict_opts:
+                return val
+
+            def _map_one(item: Any) -> Any:
+                for opt in dict_opts:
+                    opt_val = opt["value"]
+                    if type(opt_val) is type(item) and opt_val == item:
+                        return item
+                item_str = str(item)
+                for opt in dict_opts:
+                    lbl = opt.get("label")
+                    if lbl is not None and str(lbl) == item_str:
+                        return opt["value"]
+                return item
+
+            if isinstance(val, list):
+                return [_map_one(item) for item in val]
+            return _map_one(val)
+
+        if not isinstance(answer, dict):
+            key = str(fields[0].get("key") or "q0") if fields else "q0"
+            field = field_by_key.get(key) or (fields[0] if fields else None)
+            return {key: _map_option(field, answer)}
+
+        raw_answer = {str(k): v for k, v in answer.items()}
+        if not fields:
+            return raw_answer
+
+        normalized: dict[str, Any] = {}
+        for k, v in raw_answer.items():
+            target_key = k
+            if k not in field_by_key and k.startswith("q") and k[1:].isdigit():
+                idx = int(k[1:])
+                if 0 <= idx < len(fields):
+                    fkey = str(fields[idx].get("key") or "")
+                    if fkey and fkey not in raw_answer:
+                        target_key = fkey
+            normalized[target_key] = _map_option(field_by_key.get(target_key), v)
+        return normalized
+
     async def respond_form(
         self,
         form_id: str,
@@ -3403,12 +3461,7 @@ class OCClient:
         if user_id is not None:
             self.require_session_access(sid, user_id=user_id, is_admin=is_admin)
         form = entry.get("form") if isinstance(entry.get("form"), dict) else {}
-        if isinstance(answer, dict):
-            answer_obj = {str(k): v for k, v in answer.items()}
-        else:
-            fields = form.get("fields") if isinstance(form.get("fields"), list) else []
-            key = str(fields[0].get("key") or "q0") if fields and isinstance(fields[0], dict) else "q0"
-            answer_obj = {key: answer}
+        answer_obj = self._normalize_form_answer(form, answer)
         status, body = await self._request_raw(
             "POST",
             f"/api/session/{sid}/form/{form_id}/reply",

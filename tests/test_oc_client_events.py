@@ -332,6 +332,7 @@ class OCEventsTests(unittest.IsolatedAsyncioTestCase):
             tool = next(e["toolCall"] for e in events if e.get("type") == "tool_call" and e["toolCall"]["name"] == "ask_question")
             self.assertEqual(tool["toolCallId"], "call_stub_1")
             self.assertEqual(tool["status"], "in_progress")
+            self.assertEqual(tool["args"]["questions"][0]["key"], "q0")
             self.assertEqual(tool["args"]["questions"][0]["question"], "Which color?")
             self.assertEqual(tool["args"]["questions"][0]["options"], ["Red", "Blue"])
             snap = client.snapshot(session_id=sid)
@@ -347,6 +348,73 @@ class OCEventsTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn(sid, client.snapshot(session_id=sid)["waitingSessionIds"])
             updated = next(e["toolCall"] for e in events if e.get("type") == "tool_call" and e["toolCall"]["status"] == "completed")
             self.assertEqual(updated["name"], "ask_question")
+        finally:
+            unsub()
+
+    async def test_custom_form_field_keys_and_option_values(self) -> None:
+        sid = "ses_custom_form"
+        form_id = "frm_custom"
+        routes = default_routes()
+        routes[("POST", f"/api/session/{sid}/form/{form_id}/reply")] = (204, None)
+        transport = FakeTransport(routes=routes)
+        client = await self._start_client(transport)
+        events: list[dict] = []
+
+        async def on_event(ev: dict) -> None:
+            events.append(ev)
+
+        unsub = client.subscribe(on_event)
+        try:
+            await client._handle_event({"type": "form.created", "data": {"form": {
+                "id": form_id,
+                "sessionID": sid,
+                "title": "Web Search",
+                "metadata": {"kind": "form", "tool": {"id": "call_ws_1"}},
+                "fields": [{
+                    "key": "choice",
+                    "title": "Search provider",
+                    "description": "Choose an option",
+                    "type": "string",
+                    "options": [
+                        {"value": "allow_defaults", "label": "Allow search via Exa, Firecrawl"},
+                        {"value": "disable", "label": "Disable web search"},
+                    ],
+                }],
+            }}})
+            tool = next(e["toolCall"] for e in events if e.get("type") == "tool_call")
+            self.assertEqual(tool["args"]["questions"][0]["key"], "choice")
+            self.assertEqual(
+                tool["args"]["questions"][0]["options"],
+                ["Allow search via Exa, Firecrawl", "Disable web search"],
+            )
+
+            # Submit using the real key + label -> mapped to value.
+            ok = await client.respond_form(form_id, {"choice": "Allow search via Exa, Firecrawl"})
+            self.assertTrue(ok)
+            post = [r for r in transport.requests if r[0] == "POST"]
+            self.assertEqual(post[-1][3], {"answer": {"choice": "allow_defaults"}})
+
+            # Re-create form and verify a stale client sending q0 + label still works.
+            await client._handle_event({"type": "form.created", "data": {"form": {
+                "id": form_id,
+                "sessionID": sid,
+                "title": "Web Search",
+                "metadata": {"kind": "form", "tool": {"id": "call_ws_2"}},
+                "fields": [{
+                    "key": "choice",
+                    "title": "Search provider",
+                    "description": "Choose an option",
+                    "type": "string",
+                    "options": [
+                        {"value": "allow_defaults", "label": "Allow search via Exa, Firecrawl"},
+                        {"value": "disable", "label": "Disable web search"},
+                    ],
+                }],
+            }}})
+            ok = await client.respond_form(form_id, {"q0": "Disable web search"})
+            self.assertTrue(ok)
+            post = [r for r in transport.requests if r[0] == "POST"]
+            self.assertEqual(post[-1][3], {"answer": {"choice": "disable"}})
         finally:
             unsub()
 
